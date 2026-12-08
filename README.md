@@ -77,7 +77,7 @@ docker compose ps
 ```
 
 ### 3. Verifikasi Endpoint Dasar
-- **Backend Health:** http://localhost:8000/health -> `{"status":"ok"}`
+- **Backend Health (Liveness + DB Readiness):** http://localhost:8000/health -> `{"status":"ok","database":"ok"}`
 - **Backend Version:** http://localhost:8000/version -> `{"git_sha":"dev","environment":"development"}`
 - **Swagger / OpenAPI Docs:** http://localhost:8000/docs
 - **Frontend Placeholder:** http://localhost:3000

@@ -14,9 +14,10 @@ class ErrorResponse(BaseModel):
 
 
 class HealthResponse(BaseModel):
-    """Response model for GET /health."""
+    """Response model for GET /health (liveness + PostgreSQL readiness)."""
 
     status: str
+    database: str
 
 
 class VersionResponse(BaseModel):

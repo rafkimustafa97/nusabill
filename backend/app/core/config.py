@@ -2,8 +2,13 @@
 
 from functools import lru_cache
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+DEFAULT_JWT_SECRET = "change-me-local-jwt-secret-min-32-chars"
+DEFAULT_TEST_SECRET = "change-me-local-test-secret"
+DEFAULT_WEBHOOK_SECRET = "change-me-local-webhook-secret"
 
 
 class Settings(BaseSettings):
@@ -26,15 +31,15 @@ class Settings(BaseSettings):
     )
 
     jwt_secret: str = Field(
-        default="change-me-local-jwt-secret-min-32-chars",
+        default=DEFAULT_JWT_SECRET,
         alias="JWT_SECRET",
     )
     test_secret: str = Field(
-        default="change-me-local-test-secret",
+        default=DEFAULT_TEST_SECRET,
         alias="TEST_SECRET",
     )
     webhook_secret: str = Field(
-        default="change-me-local-webhook-secret",
+        default=DEFAULT_WEBHOOK_SECRET,
         alias="WEBHOOK_SECRET",
     )
     cors_origins: str = Field(
@@ -46,6 +51,25 @@ class Settings(BaseSettings):
     def cors_origin_list(self) -> list[str]:
         """Parse comma-separated CORS origins into a clean list."""
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @model_validator(mode="after")
+    def validate_non_dev_secrets(self) -> "Settings":
+        """Fail fast outside development/test if placeholder or weak secrets are used."""
+        env_lower = self.app_env.strip().lower()
+        if env_lower not in {"development", "test"}:
+            if self.jwt_secret == DEFAULT_JWT_SECRET or len(self.jwt_secret) < 32:
+                raise ValueError(
+                    "JWT_SECRET must be explicitly set to a strong >=32-char secret outside development/test."
+                )
+            if self.webhook_secret == DEFAULT_WEBHOOK_SECRET:
+                raise ValueError(
+                    "WEBHOOK_SECRET must be explicitly replaced outside development/test."
+                )
+            if env_lower != "production" and self.test_secret == DEFAULT_TEST_SECRET:
+                raise ValueError(
+                    "TEST_SECRET must be explicitly replaced in non-local environments (e.g. staging)."
+                )
+        return self
 
 
 @lru_cache

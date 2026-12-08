@@ -12,9 +12,11 @@ HTTP_STATUS_TO_CODE: dict[int, str] = {
     401: "UNAUTHORIZED",
     403: "FORBIDDEN",
     404: "NOT_FOUND",
-    409: "INVALID_STATE_TRANSITION",
+    405: "METHOD_NOT_ALLOWED",
+    409: "CONFLICT",
     422: "VALIDATION_ERROR",
     423: "AUTH_LOCKED",
+    503: "SERVICE_UNAVAILABLE",
 }
 
 
@@ -49,7 +51,7 @@ def build_error_payload(
 
 
 def _attach_request_id(request: Request, response: JSONResponse) -> JSONResponse:
-    """Guarantee X-Request-Id header is present even on exception responses."""
+    """Guarantee X-Request-Id header is present even on unhandled exception responses."""
     request_id = getattr(request.state, "request_id", None)
     if request_id and "X-Request-Id" not in response.headers:
         response.headers["X-Request-Id"] = request_id

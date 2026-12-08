@@ -4,6 +4,8 @@ services:
     container_name: nusabill-postgres
     restart: unless-stopped
     environment:
+      TZ: UTC
+      PGTZ: UTC
       POSTGRES_USER: ${POSTGRES_USER:-nusabill}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nusabill_dev_password}
       POSTGRES_DB: ${POSTGRES_DB:-nusabill}
@@ -28,6 +30,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      TZ: UTC
       APP_ENV: ${APP_ENV:-development}
       APP_NAME: ${APP_NAME:-NusaBill}
       GIT_SHA: ${GIT_SHA:-dev}
@@ -58,6 +61,7 @@ services:
       backend:
         condition: service_healthy
     environment:
+      TZ: UTC
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
       INTERNAL_API_URL: http://backend:8000
     ports:

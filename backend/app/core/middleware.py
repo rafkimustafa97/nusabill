@@ -1,41 +1,44 @@
-"""HTTP middleware for request tracing and correlation via X-Request-Id."""
+"""Pure ASGI HTTP middleware for request tracing and correlation via X-Request-Id."""
 
+import re
 import uuid
 
-from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
-from starlette.requests import Request
-from starlette.responses import Response
-
-from app.core.errors import build_error_payload
-from fastapi.responses import JSONResponse
+from starlette.datastructures import Headers, MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 
 REQUEST_ID_HEADER = "X-Request-Id"
+SAFE_REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 
 
-class RequestIdMiddleware(BaseHTTPMiddleware):
-    """Attach a deterministic or generated UUID X-Request-Id to every response."""
+def resolve_request_id(raw_value: str | None) -> str:
+    """Validate incoming X-Request-Id or fall back to a fresh UUID v4."""
+    if raw_value is not None:
+        candidate = raw_value.strip()
+        if SAFE_REQUEST_ID_PATTERN.fullmatch(candidate):
+            return candidate
+    return str(uuid.uuid4())
 
-    async def dispatch(
-        self,
-        request: Request,
-        call_next: RequestResponseEndpoint,
-    ) -> Response:
-        incoming_id = request.headers.get(REQUEST_ID_HEADER, "").strip()
-        request_id = incoming_id if incoming_id else str(uuid.uuid4())
-        request.state.request_id = request_id
 
-        try:
-            response = await call_next(request)
-        except Exception:
-            response = JSONResponse(
-                status_code=500,
-                content=build_error_payload(
-                    code="INTERNAL_ERROR",
-                    message="An unexpected internal error occurred.",
-                    details={},
-                ),
-            )
+class RequestIdMiddleware:
+    """Pure ASGI middleware attaching a validated X-Request-Id to every HTTP response."""
 
-        response.headers[REQUEST_ID_HEADER] = request_id
-        return response
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        headers = Headers(scope=scope)
+        request_id = resolve_request_id(headers.get(REQUEST_ID_HEADER))
+        scope.setdefault("state", {})["request_id"] = request_id
+
+        async def send_with_request_id(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                mutable_headers = MutableHeaders(scope=message)
+                mutable_headers[REQUEST_ID_HEADER] = request_id
+            await send(message)
+
+        await self.app(scope, receive, send_with_request_id)
