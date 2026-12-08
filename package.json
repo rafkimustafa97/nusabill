@@ -1,0 +1,15 @@
+{
+  "name": "nusabill-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "NusaBill Mini Billing & Order Management - QA Automation Test Subject",
+  "scripts": {
+    "up": "docker compose up -d --build",
+    "up:classic": "powershell -NoProfile -Command \"$env:DOCKER_BUILDKIT='0'; docker compose up -d --build\"",
+    "down": "docker compose down",
+    "migrate": "docker compose exec backend alembic upgrade head",
+    "seed": "docker compose exec backend python /scripts/seed.py",
+    "test": "docker compose exec backend pytest -q",
+    "test:local": "python -c \"import sys; sys.path[:0]=['backend', 'backend/.pydeps']; import pytest; raise SystemExit(pytest.main(['backend/tests', '-q']))\""
+  }
+}

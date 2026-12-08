@@ -1,0 +1,11 @@
+# Exclude host-local directories from Docker build context
+.git
+.venv
+backend/.venv
+.pydeps
+backend/.pydeps
+__pycache__
+**/__pycache__
+.pytest_cache
+node_modules
+.next
