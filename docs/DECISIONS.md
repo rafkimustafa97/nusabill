@@ -1,0 +1,78 @@
+# Architectural & Schema Decisions (`docs/DECISIONS.md`)
+
+Dokumen ini adalah sumber kebenaran pendamping [`docs/SPEC.md`](./SPEC.md) yang mencatat seluruh keputusan arsitektur, penyempurnaan fondasi, dan presisi skema database yang telah disetujui pemilik proyek.
+
+---
+
+## ADR-001: Penyertaan Tabel `refresh_tokens` di Migrasi Awal (Fase 1)
+- **Tanggal:** 2026-12-09
+- **Status:** Disetujui
+- **Konteks:** `docs/SPEC.md` Bagian 1 menetapkan *"Refresh token 7 hari dan bisa dicabut"*, dan Fase 2 mewajibkan penyimpanan refresh token di database.
+- **Keputusan:** Menyertakan tabel ke-14 `refresh_tokens` langsung di migrasi awal `0001_initial_schema`:
+  - Menyimpan `token_hash` (`UNIQUE`, bukan token mentah) untuk mencegah kebocoran sesi bila DB terekspos.
+  - Menyimpan `user_id` (`FK users.id ON DELETE CASCADE`), `expires_at`, `revoked_at`, `replaced_by_id` (`FK refresh_tokens.id` untuk jejak rotasi token), dan `created_at`.
+  - Menambahkan index pada `user_id` dan `expires_at`.
+- **Dampak:** Seluruh skema 14 tabel terkunci utuh sejak Fase 1 tanpa perlu migrasi tambahan di Fase 2.
+
+---
+
+## ADR-002: Satuan Basis Points (`bps`) Integer untuk Persentase Fee & Diskon Promo
+- **Tanggal:** 2026-12-09 (Diperbarui pada Review Fase 1)
+- **Status:** Disetujui
+- **Konteks:** Konvensi wajib NusaBill melarang penggunaan `float` untuk perhitungan uang, sementara skenario nyata membutuhkan persentase desimal (contoh: fee QRIS `0,7%` pada Fase 7D).
+- **Keputusan:**
+  1. **`payment_method_config.fee_value`:**
+     - `NONE`: wajib `0`.
+     - `FLAT`: integer rupiah (`>= 0`).
+     - `PERCENT`: integer **basis points** (`0..10000`, di mana `10000` = `100,00%`, `100` = `1,00%`, `70` = `0,70%`). Rumus perhitungan: `fee = (principal_amount * fee_value) // 10000` (ekuivalen `floor(principal_amount * fee_value / 10000)`).
+  2. **`promos.value`:**
+     - `FIXED`: integer rupiah (`> 0`). Rumus: `discount = min(value, subtotal)`.
+     - `PERCENT`: integer **basis points** (`1..10000`, di mana `1000` = `10,00%`, `10000` = `100,00%`). Rumus perhitungan:
+       - `raw_discount = (subtotal * value) // 10000`
+       - Dibatasi `max_discount` **hanya bila `max_discount IS NOT NULL`**: `capped = min(raw_discount, max_discount) if max_discount is not None else raw_discount`
+       - Selalu dibatasi tidak melebihi subtotal: `discount = min(capped, subtotal)`.
+- **Dampak:** Seluruh perhitungan uang, diskon, dan fee 100% menggunakan operasi integer deterministik (`//`) tanpa risiko *floating-point precision drift*, serta dilindungi `CHECK` constraint `0..10000` (fee) dan `1..10000` (promo) di level PostgreSQL.
+
+---
+
+## ADR-003: Aturan Append-Only & Kolom Pemrosesan pada `payment_events`
+- **Tanggal:** 2026-12-09
+- **Status:** Disetujui
+- **Konteks:** Berbeda dengan `wallet_ledger` dan `audit_logs` yang 100% ditulis sekali tanpa pernah disentuh lagi, `payment_events` menerima webhook mentah terlebih dahulu (**BR-13**: disimpan apa adanya termasuk bila signature tidak valid), lalu `PaymentService` menandai hasil dan waktu pemrosesannya.
+- **Keputusan:**
+  - `payment_events` melarang keras operasi `DELETE` melalui trigger PostgreSQL `trg_payment_events_append_only`.
+  - Seluruh kolom bukti forensik asli (`id`, `attempt_id`, `provider`, `provider_event_id`, `event_type`, `amount`, `raw_payload`, `signature_valid`, `received_at`, `created_at`) bersifat **immutable** (ditolak trigger jika diubah).
+  - Operasi `UPDATE` pada `payment_events` **hanya diizinkan** untuk mengisi/memperbarui dua kolom status pemrosesan internal: `processed_at` dan `processing_result`.
+
+---
+
+## ADR-004: Model Fee pada `payment_attempts`, Pelacakan Nominal Aktual, Finalitas Refund, dan Pemangkasan `ledger_ref_type`
+- **Tanggal:** 2026-12-09
+- **Status:** Disetujui
+- **Konteks:** Review desain Fase 1 menemukan bahwa menyimpan `fee` pada tabel `orders` menimbulkan ambiguitas ketika customer mengganti metode pembayaran asinkron (misal dari VA ber-fee Rp4.000 ke QRIS ber-fee 0,7%) atau saat melakukan pembayaran terpisah (*split payment*) dengan beberapa attempt berbeda.
+- **Keputusan:**
+  1. **Fee Murni Milik `payment_attempts` (Hapus `orders.fee`):**
+     - Kolom `orders.fee` dihapus. Constraint tagihan order menjadi `orders.total = subtotal - discount`.
+     - Pada `payment_attempts`: `fee` menyimpan biaya metode attempt tersebut (`>= 0`), dan `amount` adalah **gross payable attempt** (`porsi pokok + fee`), dijaga oleh `CHECK (amount > fee)` sehingga porsi pokok `(amount - fee)` selalu `> 0`.
+     - Sebuah order menjadi `PAID` apabila `SUM(amount - fee)` dari seluruh attempt berstatus `PAID` pada order tersebut sama dengan `orders.total`.
+     - Untuk attempt `TOPUP`, saldo yang dikreditkan ke wallet saat `PAID` adalah porsi pokok `amount - fee` (**BR-18**).
+  2. **Pelacakan Nominal Aktual (`paid_amount` & `payment_events.amount`):**
+     - Ditambahkan `payment_attempts.paid_amount` (`BIGINT`, nullable, `CHECK >= 0`) dan `payment_events.amount` (`BIGINT`, nullable, `CHECK >= 0`) untuk mencatat nominal uang nyata yang diterima dari provider/webhook (mendukung skenario kurang bayar dan lebih bayar VA pada **BR-14**).
+  3. **Finalitas `REFUND_REJECTED` & Full Unique `refunds.order_id`:**
+     - Status order `REFUND_REJECTED` bersifat **final/terminal**: pengajuan refund baru pada order yang sudah `REFUND_REJECTED` (maupun `REFUNDED`) ditolak dengan `409 INVALID_STATE_TRANSITION` (sedangkan saat masih `REFUND_REQUESTED` ditolak dengan `409 REFUND_ALREADY_EXISTS`).
+     - Di level DB, `refunds.order_id` dikunci dengan `UNIQUE (order_id)` penuh (`uq_refunds_order_id`), dilengkapi `CHECK` konsistensi kolom keputusan (`decided_by`/`decided_at` wajib null saat `REQUESTED` dan wajib terisi saat `APPROVED`/`REJECTED`, serta `decision_reason` wajib terisi saat `REJECTED`).
+  4. **Pemangkasan `ledger_ref_type`:**
+     - Nilai `ADMIN_ADJUSTMENT` dihapus dari `ledger_ref_type_enum` (hanya `PAYMENT_ATTEMPT`, `ORDER`, `REFUND`).
+     - Seluruh pengkreditan saldo otomatis akibat selisih lebih bayar (**BR-14**), pembayaran masuk setelah expire (**BR-15**), maupun pengembalian dana split payment yang expire (**BR-20**) wajib menggunakan `wallet_ledger.type = 'ADJUSTMENT'` dengan `ref_type = 'PAYMENT_ATTEMPT'`.
+
+---
+
+## ADR-005: Penguatan Fondasi Fase 0 (Readiness Healthcheck, Pure ASGI Tracing, Fail-Fast Secrets, & UTC Container Lock)
+- **Tanggal:** 2026-12-09
+- **Status:** Disetujui
+- **Keputusan:**
+  1. `GET /health` melakukan query ringan `SELECT 1` ke PostgreSQL dan mengembalikan `200 {"status": "ok", "database": "ok"}` atau `503 SERVICE_UNAVAILABLE` bila koneksi DB terputus.
+  2. `RequestIdMiddleware` diimplementasikan sebagai **Pure ASGI Middleware** dengan validasi `X-Request-Id` (`1..64` karakter aman `[A-Za-z0-9._:-]`; selain itu digenerate UUID v4 baru).
+  3. Fallback HTTP status `409` di handler generik dipetakan ke `CONFLICT` (bukan `INVALID_STATE_TRANSITION`) dan `405` ke `METHOD_NOT_ALLOWED`, agar kode bisnis spesifik selalu dilempar eksplisit via `AppError`.
+  4. `Settings` melakukan validasi *fail-fast* jika `APP_ENV` bukan `development`/`test` tetapi masih menggunakan secret placeholder `"change-me-..."` atau `JWT_SECRET` kurang dari 32 karakter.
+  5. Container `postgres` dan `backend` dikunci eksplisit ke `TZ=UTC` (`PGTZ=UTC`), dan frontend Next.js dikunci ke versi LTS aman dengan `package-lock.json`.

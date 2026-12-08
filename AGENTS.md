@@ -7,8 +7,8 @@ Stack: FastAPI, SQLAlchemy 2, Alembic, Pydantic v2, PostgreSQL, Next.js + TypeSc
 Role: CUSTOMER, CS, ADMIN.
 
 Konvensi wajib:
-- Uang = integer rupiah. ID = UUID. Waktu = UTC.
-- Error format: {code, message, details}. Spesifikasi lengkap (aturan bisnis, role, state machine, kode error) ada di docs/SPEC.md: baca sebelum mengerjakan fitur apa pun dan jangan menyimpang darinya.
+- Uang = integer rupiah. Persentase (diskon/fee) = integer basis points (bps, 10000 = 100%). ID = UUID. Waktu = UTC.
+- Error format: {code, message, details}. Spesifikasi lengkap (aturan bisnis, role, state machine, kode error) ada di docs/SPEC.md dan keputusan arsitektur/skema ada di docs/DECISIONS.md: WAJIB baca keduanya sebelum mengerjakan fitur apa pun dan jangan menyimpang darinya.
 - Semua perubahan saldo HARUS lewat wallet_ledger dalam satu transaksi DB; saldo = jumlah ledger.
 - Semua elemen UI interaktif wajib punya data-testid dengan pola <area>-<elemen>-<aksi>.
 - Endpoint /test/* hanya aktif jika APP_ENV != production dan header X-Test-Secret cocok.
@@ -23,3 +23,4 @@ Cara kerja:
 4. Jika ada ambiguitas pada aturan bisnis, TANYA saya, jangan menebak.
 5. Jalankan test yang relevan dan laporkan hasilnya apa adanya.
 6. Setiap akhir fase selesai dan setelah saya me-review hasilnya, selalu tawarkan untuk membuat commit yang rapi dan push ke repositori GitHub publik kita agar seluruh progres tercatat dengan rapi.
+7. Setiap kali saya meminta mulai mengerjakan fase berikutnya ATAU setiap kali suatu fase baru selesai dikerjakan dan diserahkan untuk review, SELALU tambahkan evaluasi kritis dan saran terbaik (best-practice, edge case, integritas data, keamanan, atau testability) untuk setiap poin pada fase tersebut.
