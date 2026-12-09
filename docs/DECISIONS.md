@@ -89,3 +89,15 @@ Dokumen ini adalah sumber kebenaran pendamping [`docs/SPEC.md`](./SPEC.md) yang 
   4. **Refresh Token Rotation & Reuse Detection:** `POST /auth/refresh` mencabut token lama (`revoked_at = clock.now()`), menerbitkan token baru, dan mengisi `replaced_by_id`. Jika token yang sudah pernah dirotasi (`replaced_by_id IS NOT NULL`) dikirim ulang (*replay*), seluruh refresh token aktif milik user tersebut otomatis dicabut dan request ditolak dengan `401 UNAUTHORIZED`.
   5. **Clock-Aware JWT & Sesi:** Validasi `exp` pada JWT access token (15 menit), refresh token (7 hari), dan lockout (15 menit) semuanya dievaluasi terhadap `app/core/clock.py` sehingga dapat diuji deterministik tanpa `sleep()`.
   6. **Akun `SUSPENDED`, Audit Login Admin, & Ganti Password:** Akun `SUSPENDED` ditolak di login, refresh, dan `get_current_user` dengan `403 FORBIDDEN`. Login sukses `ADMIN` mencatat `ADMIN_LOGIN` di `audit_logs` (**BR-10**). `POST /auth/change-password` menolak `current_password` salah dengan `401 AUTH_INVALID_CREDENTIALS` dan mencabut seluruh refresh token aktif user setelah berhasil.
+
+---
+
+## ADR-007: Kontrak Katalog Produk, Determinisme Sort/Filter, Normalisasi SKU, & Seed Modular (Fase 3)
+- **Tanggal:** 2026-12-09
+- **Status:** Disetujui
+- **Keputusan:**
+  1. **Determinisme Sorting:** Setiap opsi `sort` pada `GET /products` wajib menyertakan *tie-breaker* `sku ASC` (`price_asc` -> `price ASC, sku ASC`; `price_desc` -> `price DESC, sku ASC`; `name` -> `lower(name) ASC, sku ASC`) agar hasil paginasi tidak pernah berubah urutan ketika beberapa produk memiliki harga yang sama.
+  2. **Pencarian Aman & Validasi Filter:** Parameter `q` di-escape terhadap karakter wildcard SQL (`\`, `%`, `_`) sebelum pencarian substring case-insensitive pada `name` dan `sku`. Filter harga dengan `min_price < 0`, `max_price < 0`, atau `min_price > max_price`, serta `page < 1` atau `page_size` di luar `1..100` mengembalikan `422 VALIDATION_ERROR`. Saat `total == 0`, `total_pages = 0`.
+  3. **Normalisasi SKU & Konflik:** SKU dinormalisasi menjadi uppercase `^[A-Z0-9_-]{2,64}$` agar bebas duplikasi kapitalisasi dan aman untuk selector `data-testid="catalog-row-<sku>"`. Duplikasi SKU pada `POST`/`PUT /admin/products` mengembalikan `409 CONFLICT`.
+  4. **Visibilitas Role, Soft Delete, & Audit Log (`BR-10`):** `CUSTOMER` dan `CS` hanya dapat melihat produk `active = true` (`GET /products/{id}` pada produk nonaktif mengembalikan `404 NOT_FOUND`), sedangkan `ADMIN` melihat semua produk. `DELETE /admin/products/{id}` melakukan soft delete (`active = false`) dan mengembalikan `200 OK` dengan `ProductResponse` terbaru; `PUT /admin/products/{id}` mengizinkan pembaruan atribut termasuk re-aktivasi `active = true`. Seluruh mutasi Admin mencatat `PRODUCT_CREATE`, `PRODUCT_UPDATE`, dan `PRODUCT_DELETE` ke `audit_logs` dalam transaksi DB yang sama.
+  5. **Seed Modular Idempoten:** Daftar 30 produk realistis (10 `DATA`, 10 `PULSA`, 10 `VOUCHER`) disimpan terpusat di `app/services/seed_service.py` dan dipanggil oleh `scripts/seed.py` (serta nantinya `/test/reset` pada Fase 10) dengan mekanisme upsert berdasarkan `sku`.
