@@ -76,3 +76,16 @@ Dokumen ini adalah sumber kebenaran pendamping [`docs/SPEC.md`](./SPEC.md) yang 
   3. Fallback HTTP status `409` di handler generik dipetakan ke `CONFLICT` (bukan `INVALID_STATE_TRANSITION`) dan `405` ke `METHOD_NOT_ALLOWED`, agar kode bisnis spesifik selalu dilempar eksplisit via `AppError`.
   4. `Settings` melakukan validasi *fail-fast* jika `APP_ENV` bukan `development`/`test` tetapi masih menggunakan secret placeholder `"change-me-..."` atau `JWT_SECRET` kurang dari 32 karakter.
   5. Container `postgres` dan `backend` dikunci eksplisit ke `TZ=UTC` (`PGTZ=UTC`), dan frontend Next.js dikunci ke versi LTS aman dengan `package-lock.json`.
+
+---
+
+## ADR-006: Detail Kontrak Keamanan Autentikasi, Lockout, Clock-Aware JWT, & Rotasi Refresh Token (Fase 2)
+- **Tanggal:** 2026-12-09
+- **Status:** Disetujui
+- **Keputusan:**
+  1. **Registrasi Atomik & Duplikasi Email:** `POST /auth/register` menormalisasi `email.strip().lower()`, mengunci role ke `CUSTOMER`, dan membuat `Wallet(balance=0)` dalam satu transaksi DB (`201 Created`). Duplikasi email mengembalikan `409 CONFLICT`.
+  2. **Anti-Enumeration & Constant-Time Login:** Baik saat email tidak ditemukan maupun password salah, server selalu menjalankan verifikasi Argon2 (memakai dummy hash bila user tidak ada) dan mengembalikan `401 AUTH_INVALID_CREDENTIALS` dengan pesan identik `"Invalid email or password."`.
+  3. **Lockout Deterministik (`BR-08`):** `POST /auth/login` mengunci baris `users` (`SELECT ... FOR UPDATE`). Jika `locked_until > clock.now()`, login langsung ditolak dengan `423 AUTH_LOCKED` (`details.locked_until` UTC ISO 8601) tanpa mengecek password. Jika masa kunci sebelumnya sudah lewat (`locked_until <= clock.now()`), status kunci dibersihkan dan hitungan gagal dimulai ulang dari `0` sebelum mengecek percobaan baru.
+  4. **Refresh Token Rotation & Reuse Detection:** `POST /auth/refresh` mencabut token lama (`revoked_at = clock.now()`), menerbitkan token baru, dan mengisi `replaced_by_id`. Jika token yang sudah pernah dirotasi (`replaced_by_id IS NOT NULL`) dikirim ulang (*replay*), seluruh refresh token aktif milik user tersebut otomatis dicabut dan request ditolak dengan `401 UNAUTHORIZED`.
+  5. **Clock-Aware JWT & Sesi:** Validasi `exp` pada JWT access token (15 menit), refresh token (7 hari), dan lockout (15 menit) semuanya dievaluasi terhadap `app/core/clock.py` sehingga dapat diuji deterministik tanpa `sleep()`.
+  6. **Akun `SUSPENDED`, Audit Login Admin, & Ganti Password:** Akun `SUSPENDED` ditolak di login, refresh, dan `get_current_user` dengan `403 FORBIDDEN`. Login sukses `ADMIN` mencatat `ADMIN_LOGIN` di `audit_logs` (**BR-10**). `POST /auth/change-password` menolak `current_password` salah dengan `401 AUTH_INVALID_CREDENTIALS` dan mencabut seluruh refresh token aktif user setelah berhasil.
