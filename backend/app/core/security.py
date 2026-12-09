@@ -83,7 +83,12 @@ def decode_access_token(token: str) -> dict[str, Any]:
             token,
             settings.jwt_secret,
             algorithms=[JWT_ALGORITHM],
-            options={"verify_exp": False, "require": ["sub", "role", "type", "exp", "iat"]},
+            options={
+                "verify_exp": False,
+                "verify_iat": False,
+                "verify_nbf": False,
+                "require": ["sub", "role", "type", "exp", "iat"],
+            },
         )
     except jwt.PyJWTError as exc:
         raise AppError(
@@ -99,6 +104,17 @@ def decode_access_token(token: str) -> dict[str, Any]:
             status_code=401,
         )
 
+    now_utc = clock.now()
+    iat_raw = payload.get("iat")
+    if not isinstance(iat_raw, (int, float)) or datetime.fromtimestamp(
+        iat_raw, tz=timezone.utc
+    ) > now_utc + timedelta(seconds=5):
+        raise AppError(
+            code="UNAUTHORIZED",
+            message="Access token issued-at claim is in the future.",
+            status_code=401,
+        )
+
     exp_raw = payload.get("exp")
     if not isinstance(exp_raw, (int, float)):
         raise AppError(
@@ -108,7 +124,7 @@ def decode_access_token(token: str) -> dict[str, Any]:
         )
 
     expires_at = datetime.fromtimestamp(exp_raw, tz=timezone.utc)
-    if expires_at <= clock.now():
+    if expires_at <= now_utc:
         raise AppError(
             code="UNAUTHORIZED",
             message="Access token has expired.",

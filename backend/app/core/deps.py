@@ -1,11 +1,13 @@
-"""FastAPI authentication and role-based access control (RBAC) dependencies."""
+"""FastAPI authentication, RBAC, and test-only endpoint guard dependencies."""
 
 from collections.abc import Callable
+import secrets
 import uuid
 
 from fastapi import Depends, Request
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.errors import AppError
 from app.core.security import decode_access_token
@@ -87,3 +89,26 @@ def require_role(*allowed_roles: UserRole) -> Callable[[User], User]:
         return current_user
 
     return role_checker
+
+
+def require_test_access(request: Request) -> None:
+    """Guard `/test/*` endpoints: return 404 in production or when X-Test-Secret mismatches."""
+    settings = get_settings()
+    if settings.app_env.strip().lower() == "production":
+        raise AppError(
+            code="NOT_FOUND",
+            message="Not found.",
+            status_code=404,
+        )
+
+    provided_secret = request.headers.get("X-Test-Secret", "")
+    expected_secret = settings.test_secret
+    if not provided_secret or not expected_secret or not secrets.compare_digest(
+        provided_secret,
+        expected_secret,
+    ):
+        raise AppError(
+            code="NOT_FOUND",
+            message="Not found.",
+            status_code=404,
+        )

@@ -6,6 +6,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.auth import router as auth_router
 from app.api.products import router as products_router
 from app.api.system import router as system_router
+from app.api.test_hooks import router as test_hooks_router
+from app.api.wallet import router as wallet_router
 from app.core.config import get_settings
 from app.core.errors import register_exception_handlers
 from app.core.middleware import RequestIdMiddleware
@@ -36,6 +38,8 @@ def create_app() -> FastAPI:
     application.include_router(system_router)
     application.include_router(auth_router)
     application.include_router(products_router)
+    application.include_router(wallet_router)
+    application.include_router(test_hooks_router)
 
     return application
 
