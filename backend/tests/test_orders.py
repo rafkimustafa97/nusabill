@@ -233,7 +233,10 @@ def test_full_valid_lifecycle_draft_submit_pay_fulfill_and_cancellations(
     assert draft_order["total"] == 75_000
 
     # Paying a DRAFT order directly is rejected (409 INVALID_STATE_TRANSITION)
-    pay_draft = order_client.post(f"/orders/{order_id}/pay", headers=headers_a)
+    pay_draft = order_client.post(
+        f"/orders/{order_id}/pay",
+        headers={**headers_a, "Idempotency-Key": f"idem-{uuid.uuid4().hex}"},
+    )
     assert pay_draft.status_code == 409
     assert pay_draft.json()["code"] == "INVALID_STATE_TRANSITION"
 
@@ -244,7 +247,10 @@ def test_full_valid_lifecycle_draft_submit_pay_fulfill_and_cancellations(
     assert sub_res.json()["expires_at"] is not None
 
     # Pay PENDING_PAYMENT -> PAID
-    pay_res = order_client.post(f"/orders/{order_id}/pay", headers=headers_a)
+    pay_res = order_client.post(
+        f"/orders/{order_id}/pay",
+        headers={**headers_a, "Idempotency-Key": f"idem-{uuid.uuid4().hex}"},
+    )
     assert pay_res.status_code == 200
     pay_body = pay_res.json()
     assert pay_body["order"]["status"] == "PAID"
@@ -370,10 +376,15 @@ def test_br07_customer_isolation_cs_on_behalf_creation_and_list_filters(
         ("POST", "/pay"),
         ("POST", "/cancel"),
     ):
+        req_headers = (
+            {**headers_b, "Idempotency-Key": f"idem-{uuid.uuid4().hex}"}
+            if suffix_path == "/pay"
+            else headers_b
+        )
         res_b = order_client.request(
             method,
             f"/orders/{order_a['id']}{suffix_path}",
-            headers=headers_b,
+            headers=req_headers,
         )
         assert res_b.status_code == 404
         assert res_b.json()["code"] == "NOT_FOUND"
@@ -426,7 +437,10 @@ def test_insufficient_balance_expiry_job_realtime_expiry_and_concurrent_pay(
     ).json()
 
     # 1. Insufficient balance -> 409 INSUFFICIENT_BALANCE, order stays PENDING_PAYMENT, balance intact
-    short_pay = order_client.post(f"/orders/{ord_1['id']}/pay", headers=headers_a)
+    short_pay = order_client.post(
+        f"/orders/{ord_1['id']}/pay",
+        headers={**headers_a, "Idempotency-Key": f"idem-{uuid.uuid4().hex}"},
+    )
     assert short_pay.status_code == 409
     assert short_pay.json()["code"] == "INSUFFICIENT_BALANCE"
 
@@ -466,7 +480,10 @@ def test_insufficient_balance_expiry_job_realtime_expiry_and_concurrent_pay(
     tok_3, _ = create_access_token(cust_a_id, UserRole.CUSTOMER)
     headers_3 = {"Authorization": f"Bearer {tok_3}"}
 
-    late_pay = order_client.post(f"/orders/{ord_2['id']}/pay", headers=headers_3)
+    late_pay = order_client.post(
+        f"/orders/{ord_2['id']}/pay",
+        headers={**headers_3, "Idempotency-Key": f"idem-{uuid.uuid4().hex}"},
+    )
     assert late_pay.status_code == 409
     assert late_pay.json()["code"] == "INVALID_STATE_TRANSITION"
 
@@ -493,7 +510,12 @@ def test_insufficient_balance_expiry_job_realtime_expiry_and_concurrent_pay(
             assert user is not None
             barrier.wait(timeout=10)
             try:
-                pay_order_with_wallet(thread_db, user, ord_3_uuid)
+                pay_order_with_wallet(
+                    thread_db,
+                    user,
+                    ord_3_uuid,
+                    idempotency_key=f"idem-{uuid.uuid4().hex}",
+                )
                 return "PAID"
             except AppError as exc:
                 thread_db.rollback()

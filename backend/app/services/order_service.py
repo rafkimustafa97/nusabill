@@ -410,157 +410,18 @@ def pay_order_with_wallet(
     order_id: uuid.UUID,
     *,
     idempotency_key: str | None = None,
+    pay_request: Any | None = None,
 ) -> OrderPayResponse:
-    """Pay a PENDING_PAYMENT order using the order owner's wallet balance.
+    """Delegate order payment to Phase 7 PaymentService (requires Idempotency-Key)."""
+    from app.services.payment_service import execute_order_wallet_payment
 
-    Lock order strictly follows `1. Order FOR UPDATE -> 2. Wallet FOR UPDATE`
-    to prevent deadlocks and duplicate charges.
-    """
-    order = db.scalar(
-        select(Order)
-        .options(selectinload(Order.items))
-        .where(Order.id == order_id)
-        .with_for_update()
-    )
-    order = _assert_order_access(order, current_user)
-
-    resolved_key = (
-        idempotency_key.strip()
-        if idempotency_key is not None and idempotency_key.strip()
-        else f"order-pay-{uuid.uuid4()}"
-    )
-    if len(resolved_key) > 128:
-        raise AppError(
-            code="VALIDATION_ERROR",
-            message="Idempotency-Key must not exceed 128 characters.",
-            status_code=422,
-            details={"field": "Idempotency-Key"},
-        )
-
-    # BR-02: Check idempotency key for this user BEFORE state transition errors
-    existing_attempt = db.scalar(
-        select(PaymentAttempt).where(
-            PaymentAttempt.user_id == order.user_id,
-            PaymentAttempt.idempotency_key == resolved_key,
-        )
-    )
-    if existing_attempt is not None:
-        if (
-            existing_attempt.purpose != PaymentPurpose.ORDER
-            or existing_attempt.order_id != order.id
-        ):
-            raise AppError(
-                code="IDEMPOTENCY_CONFLICT",
-                message="Idempotency-Key was already used for a different payment request.",
-                status_code=409,
-                details={"idempotency_key": resolved_key},
-            )
-        wallet = ensure_user_wallet(db, order.user_id)
-        return OrderPayResponse(
-            order=serialize_order(order),
-            attempt_id=existing_attempt.id,
-            attempt_status=existing_attempt.status,
-            amount=existing_attempt.amount,
-            fee=existing_attempt.fee,
-            wallet_balance=wallet.balance,
-        )
-
-    now = clock.now()
-
-    # Real-time BR-04 guard: expire overdue PENDING_PAYMENT order before allowing payment
-    if (
-        order.status == OrderStatus.PENDING_PAYMENT
-        and order.expires_at is not None
-        and _as_utc(order.expires_at) <= now
-    ):
-        apply_order_transition(order, OrderStatus.EXPIRED, TransitionActor.SYSTEM)
-        order.updated_at = now
-        db.commit()
-        raise AppError(
-            code="INVALID_STATE_TRANSITION",
-            message="Order has expired and can no longer be paid.",
-            status_code=409,
-            details={
-                "from_status": OrderStatus.EXPIRED.value,
-                "to_status": OrderStatus.PAID.value,
-            },
-        )
-
-    actor = actor_from_role(current_user.role)
-    # Validate state transition BEFORE touching promo quota or wallet balance
-    from app.services.order_state import validate_order_transition
-    from app.services.promo_service import consume_promo_on_payment_in_tx
-
-    validate_order_transition(order.status, OrderStatus.PAID, actor)
-
-    # Lock order: 1. Order -> 2. Promo (if applied) -> 3. Wallet (ADR-010)
-    consume_promo_on_payment_in_tx(db, order=order, now=now)
-
-    if order.total == 0:
-        # 100% discount (`orders.total == 0`): settle order cleanly without Rp0 ledger/attempt rows
-        wallet = ensure_user_wallet(db, order.user_id)
-        apply_order_transition(order, OrderStatus.PAID, actor)
-        order.paid_at = now
-        order.updated_at = now
-        db.commit()
-        db.refresh(order)
-        return OrderPayResponse(
-            order=serialize_order(order),
-            attempt_id=None,
-            attempt_status=PaymentAttemptStatus.PAID,
-            amount=0,
-            fee=0,
-            wallet_balance=wallet.balance,
-        )
-
-    # Debit wallet (acquires SELECT ... FOR UPDATE on Wallet; raises 409 INSUFFICIENT_BALANCE if short)
-    wallet, _ = debit_wallet_in_tx(
+    effective_key = idempotency_key
+    return execute_order_wallet_payment(
         db,
-        user_id=order.user_id,
-        amount=order.total,
-        ledger_type=LedgerType.PURCHASE,
-        ref_type=LedgerRefType.ORDER,
-        ref_id=order.id,
-        description=f"Wallet payment for order {order.id}",
-        now=now,
-    )
-
-    attempt = PaymentAttempt(
-        purpose=PaymentPurpose.ORDER,
-        order_id=order.id,
-        user_id=order.user_id,
-        method_type=PaymentMethodType.WALLET,
-        channel="WALLET",
-        provider=PaymentProvider.FAKE,
-        provider_ref=f"WALLET-{uuid.uuid4().hex[:12].upper()}",
-        amount=order.total,
-        fee=0,
-        paid_amount=order.total,
-        status=PaymentAttemptStatus.PAID,
-        expires_at=None,
-        paid_at=now,
-        idempotency_key=resolved_key,
-        request_payload={"order_id": str(order.id), "method": "WALLET"},
-        response_payload={"paid_amount": order.total},
-        created_at=now,
-        updated_at=now,
-    )
-    db.add(attempt)
-    db.flush()
-
-    apply_order_transition(order, OrderStatus.PAID, actor)
-    order.paid_at = now
-    order.updated_at = now
-
-    db.commit()
-    db.refresh(order)
-    return OrderPayResponse(
-        order=serialize_order(order),
-        attempt_id=attempt.id,
-        attempt_status=attempt.status,
-        amount=attempt.amount,
-        fee=attempt.fee,
-        wallet_balance=wallet.balance,
+        current_user,
+        order_id,
+        idempotency_key=effective_key,
+        pay_request=pay_request,
     )
 
 

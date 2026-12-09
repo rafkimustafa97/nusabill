@@ -145,3 +145,21 @@ Dokumen ini adalah sumber kebenaran pendamping [`docs/SPEC.md`](./SPEC.md) yang 
   2. **Siklus Kuota & Urutan Lock Anti-Deadlock:** `POST /orders/{id}/apply-promo` (dan pendamping `DELETE /orders/{id}/promo`) hanya boleh dijalankan pada status `DRAFT` atau `PENDING_PAYMENT` yang belum expired (`409 INVALID_STATE_TRANSITION` pada status lain) dan tidak mengubah `promos.used`. Saat `POST /orders/{id}/pay`, urutan penguncian baris dikunci menjadi **`1. Order (FOR UPDATE)` -> `2. Promo (FOR UPDATE, bila ada)` -> `3. Wallet (FOR UPDATE)`**, memvalidasi ulang kelayakan promo sebelum mendebit saldo, dan menaikkan `promos.used += 1` secara atomik.
   3. **Penanganan Diskon Penuh (`orders.total == 0`):** Jika promo (`10000 bps` atau `FIXED >= subtotal`) menghasilkan `orders.total == 0`, pembayaran pada `POST /orders/{id}/pay` tetap mengonsumsi kuota promo (`used += 1`) dan melunasi order menjadi `PAID` tanpa membuat baris `wallet_ledger` atau `payment_attempts` bernilai Rp0 (`OrderPayResponse.attempt_id = None`), sehingga seluruh constraint PostgreSQL (`amount > 0`, `ledger.amount <> 0`) dan invariant `balance == SUM(ledger)` tetap 100% murni.
   4. **Validasi Admin CRUD Promo & Seed Standar:** Kode promo dinormalisasi uppercase `^[A-Z0-9_-]{2,64}$` (`409 CONFLICT` bila duplikat). `PUT /admin/promos/{id}` menolak `quota < promo.used`, `valid_to <= valid_from`, `PERCENT` di luar `1..10000 bps`, dan pengisian `max_discount` pada tipe `FIXED` dengan `422 VALIDATION_ERROR`. Seluruh aksi CRUD mencatat `PROMO_CREATE`, `PROMO_UPDATE`, dan `PROMO_DELETE` di `audit_logs` (**BR-10**). `seed_service.py` menyertakan `seed_promos()` idempoten dengan 5 kondisi promo standar.
+
+---
+
+## ADR-011: Fake Payment Gateway Modes, Kewajiban `Idempotency-Key`, & Forensik HMAC Callback (Fase 7)
+- **Tanggal:** 2026-12-09
+- **Status:** Disetujui
+- **Keputusan:**
+  1. **Header `Idempotency-Key` Wajib & Deteksi Konflik (`BR-02`):** `POST /orders/{id}/pay` mewajibkan header `Idempotency-Key` (`1..128` karakter non-spasi; hilang/kosong -> `422 VALIDATION_ERROR`) dan menerima body JSON opsional `OrderPayRequest` (`{note?: str}`). Fingerprint kanonik `{"order_id": ..., "note": ...}` disimpan di `payment_attempts.request_payload`. Key sama + fingerprint sama mengembalikan hasil attempt sebelumnya secara idempoten; key sama + fingerprint berbeda mengembalikan `409 IDEMPOTENCY_CONFLICT`.
+  2. **Perilaku 4 Mode Fake Gateway (`POST /test/payment-mode`):**
+     - `success` (default): Mendebit wallet, mengonsumsi kuota promo, melunasi attempt & order menjadi `PAID`, dan mencatat `payment_events` (`payment.paid`).
+     - `fail`: Mencatat `payment_attempts` (`FAILED`) dan `payment_events` (`payment.failed`); saldo & kuota promo utuh; order tetap `PENDING_PAYMENT`.
+     - `timeout`: Mencatat `payment_attempts` (`FAILED`, `reason="timeout"`) dan `payment_events` (`payment.timeout`); saldo & kuota promo utuh; order tetap `PENDING_PAYMENT` dan aman dicoba ulang dengan `Idempotency-Key` baru.
+     - `delayed-callback`: Melakukan pre-check saldo cukup (`409 INSUFFICIENT_BALANCE` bila kurang) tanpa memotong saldo atau kuota promo dulu, membatalkan attempt `PENDING` lama pada order tersebut (**BR-16**), lalu membuat `payment_attempts` (`PENDING`) + `payment_events` (`payment.pending`). Saldo & kuota promo baru dieksekusi secara atomik ketika callback `PAID` valid diterima.
+  3. **Forensik HMAC Callback (`POST /payments/callback` — `BR-11`, `BR-12`, `BR-13`):**
+     - Signature diverifikasi dengan `HMAC-SHA256(WEBHOOK_SECRET, raw_body_bytes)` pada header `X-Webhook-Signature` menggunakan `hmac.compare_digest`.
+     - Jika signature tidak valid (**BR-13**), baris `payment_events` (`signature_valid = false`, `processing_result = "REJECTED_INVALID_SIGNATURE"`) **di-commit terlebih dahulu** sebelum melempar `401 WEBHOOK_SIGNATURE_INVALID`, sehingga bukti forensik tidak ikut ter-rollback.
+     - Event dengan `(provider, provider_event_id)` yang sudah pernah diproses valid mengembalikan respons idempoten (`duplicate = true`) tanpa memproses ulang (**BR-11**).
+     - Event baru untuk attempt yang sudah berada di status final (`PAID`, `FAILED`, `CANCELLED`, `EXPIRED`, `REFUNDED`) tetap dicatat di `payment_events` namun diabaikan (`IGNORED_ALREADY_FINAL`) agar status tidak pernah mundur atau memotong saldo dua kali (**BR-12**).

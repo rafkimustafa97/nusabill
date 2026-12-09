@@ -480,7 +480,10 @@ def test_promo_replacement_detach_zero_total_pay_and_atomic_quota_lifecycle(
     )
 
     # Pay order -> SECOND5K `used` becomes 1, wallet debited Rp20,000 (balance 80,000)
-    pay_res = promo_client.post(f"/orders/{oid}/pay", headers=headers_a)
+    pay_res = promo_client.post(
+        f"/orders/{oid}/pay",
+        headers={**headers_a, "Idempotency-Key": f"idem-{uuid.uuid4().hex}"},
+    )
     assert pay_res.status_code == 200
     assert pay_res.json()["wallet_balance"] == 80_000
     assert (
@@ -517,7 +520,10 @@ def test_promo_replacement_detach_zero_total_pay_and_atomic_quota_lifecycle(
         headers=headers_a,
         json={"code": p_free["code"]},
     )
-    free_pay = promo_client.post(f"/orders/{free_order['id']}/pay", headers=headers_a)
+    free_pay = promo_client.post(
+        f"/orders/{free_order['id']}/pay",
+        headers={**headers_a, "Idempotency-Key": f"idem-{uuid.uuid4().hex}"},
+    )
     assert free_pay.status_code == 200
     fp_body = free_pay.json()
     assert fp_body["order"]["status"] == "PAID"
@@ -609,7 +615,12 @@ def test_concurrent_last_promo_quota_race_protects_quota_and_loser_wallet(
             assert user is not None
             barrier.wait(timeout=10)
             try:
-                pay_order_with_wallet(thread_db, user, oid)
+                pay_order_with_wallet(
+                    thread_db,
+                    user,
+                    oid,
+                    idempotency_key=f"idem-{uuid.uuid4().hex}",
+                )
                 return "PAID"
             except AppError as exc:
                 thread_db.rollback()
@@ -734,7 +745,10 @@ def test_admin_promo_crud_validations_audit_logs_and_seed_promos(
         headers=headers_a,
         json={"code": created["code"]},
     )
-    promo_client.post(f"/orders/{ord_1['id']}/pay", headers=headers_a)
+    promo_client.post(
+        f"/orders/{ord_1['id']}/pay",
+        headers={**headers_a, "Idempotency-Key": f"idem-{uuid.uuid4().hex}"},
+    )
 
     # Lowering quota below `used == 1` -> 422 VALIDATION_ERROR
     low_quota = promo_client.put(

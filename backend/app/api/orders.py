@@ -3,7 +3,7 @@
 from datetime import datetime
 import uuid
 
-from fastapi import APIRouter, Depends, Header, Query, status
+from fastapi import APIRouter, Body, Depends, Header, Query, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -17,6 +17,7 @@ from app.schemas.order import (
     OrderPayResponse,
     OrderResponse,
 )
+from app.schemas.payment import OrderPayRequest
 from app.schemas.promo import ApplyPromoRequest
 from app.services.order_service import (
     advance_order_fulfillment,
@@ -120,16 +121,18 @@ def detach_order_promo(
 @router.post("/orders/{order_id}/pay", response_model=OrderPayResponse)
 def pay_order(
     order_id: uuid.UUID,
+    payload: OrderPayRequest | None = Body(default=None),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> OrderPayResponse:
-    """Pay a PENDING_PAYMENT order from the order owner's wallet balance."""
+    """Pay a PENDING_PAYMENT order (requires Idempotency-Key header)."""
     return pay_order_with_wallet(
         db,
         current_user,
         order_id,
         idempotency_key=idempotency_key,
+        pay_request=payload,
     )
 
 
