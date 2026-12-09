@@ -91,7 +91,7 @@ class OrderPayResponse(BaseModel):
     """Response returned by POST /orders/{id}/pay."""
 
     order: OrderResponse
-    attempt_id: uuid.UUID
+    attempt_id: uuid.UUID | None
     attempt_status: PaymentAttemptStatus
     amount: int
     fee: int

@@ -487,10 +487,31 @@ def pay_order_with_wallet(
         )
 
     actor = actor_from_role(current_user.role)
-    # Validate state transition BEFORE touching wallet balance
+    # Validate state transition BEFORE touching promo quota or wallet balance
     from app.services.order_state import validate_order_transition
+    from app.services.promo_service import consume_promo_on_payment_in_tx
 
     validate_order_transition(order.status, OrderStatus.PAID, actor)
+
+    # Lock order: 1. Order -> 2. Promo (if applied) -> 3. Wallet (ADR-010)
+    consume_promo_on_payment_in_tx(db, order=order, now=now)
+
+    if order.total == 0:
+        # 100% discount (`orders.total == 0`): settle order cleanly without Rp0 ledger/attempt rows
+        wallet = ensure_user_wallet(db, order.user_id)
+        apply_order_transition(order, OrderStatus.PAID, actor)
+        order.paid_at = now
+        order.updated_at = now
+        db.commit()
+        db.refresh(order)
+        return OrderPayResponse(
+            order=serialize_order(order),
+            attempt_id=None,
+            attempt_status=PaymentAttemptStatus.PAID,
+            amount=0,
+            fee=0,
+            wallet_balance=wallet.balance,
+        )
 
     # Debit wallet (acquires SELECT ... FOR UPDATE on Wallet; raises 409 INSUFFICIENT_BALANCE if short)
     wallet, _ = debit_wallet_in_tx(

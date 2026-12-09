@@ -1,4 +1,4 @@
-"""Idempotent database seed runner for NusaBill (Phase 3: 30 realistic catalog products)."""
+"""Idempotent database seed runner for NusaBill (30 catalog products + 5 standard promos)."""
 
 from pathlib import Path
 import sys
@@ -16,15 +16,19 @@ def _configure_backend_path() -> None:
 
 
 def main() -> None:
-    """Execute idempotent catalog seeding and report summary."""
+    """Execute idempotent catalog & promo seeding and report summary."""
     _configure_backend_path()
 
     from app.core.database import SessionLocal
-    from app.services.seed_service import seed_catalog_products
+    from app.services.seed_service import seed_catalog_products, seed_promos
 
     with SessionLocal() as db:
-        seeded = seed_catalog_products(db)
-        print(f"NusaBill seed complete: {len(seeded)} catalog products upserted.")
+        seeded_products = seed_catalog_products(db)
+        seeded_promos = seed_promos(db)
+        print(
+            f"NusaBill seed complete: {len(seeded_products)} catalog products and "
+            f"{len(seeded_promos)} promos upserted."
+        )
 
 
 if __name__ == "__main__":

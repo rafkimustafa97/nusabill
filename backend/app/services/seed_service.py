@@ -1,13 +1,14 @@
-"""Idempotent catalog seed service reusable across CLI scripts and /test/reset."""
+"""Idempotent catalog & promo seed service reusable across CLI scripts and /test/reset."""
 
+from datetime import timedelta
 from typing import TypedDict
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.clock import clock
-from app.models.catalog import Product
-from app.models.enums import ProductCategory
+from app.models.catalog import Product, Promo
+from app.models.enums import DiscountType, ProductCategory
 
 
 class SeedProductItem(TypedDict):
@@ -338,4 +339,133 @@ def seed_catalog_products(db: Session) -> list[Product]:
     db.commit()
     for product in result:
         db.refresh(product)
+    return result
+
+
+class SeedPromoItem(TypedDict):
+    """Static definition of a seeded promotional code."""
+
+    code: str
+    discount_type: DiscountType
+    value: int
+    max_discount: int | None
+    min_spend: int
+    quota: int
+    used: int
+    start_offset_days: int
+    end_offset_days: int
+    active: bool
+
+
+SEED_PROMOS: list[SeedPromoItem] = [
+    {
+        "code": "HEMAT10",
+        "discount_type": DiscountType.PERCENT,
+        "value": 1_000,  # 10.00% in bps
+        "max_discount": 25_000,
+        "min_spend": 20_000,
+        "quota": 100,
+        "used": 0,
+        "start_offset_days": -7,
+        "end_offset_days": 30,
+        "active": True,
+    },
+    {
+        "code": "POTONG15RB",
+        "discount_type": DiscountType.FIXED,
+        "value": 15_000,
+        "max_discount": None,
+        "min_spend": 50_000,
+        "quota": 50,
+        "used": 0,
+        "start_offset_days": -7,
+        "end_offset_days": 30,
+        "active": True,
+    },
+    {
+        "code": "EXPIRED20",
+        "discount_type": DiscountType.PERCENT,
+        "value": 2_000,  # 20.00% in bps (expired)
+        "max_discount": 30_000,
+        "min_spend": 10_000,
+        "quota": 50,
+        "used": 5,
+        "start_offset_days": -30,
+        "end_offset_days": -1,
+        "active": True,
+    },
+    {
+        "code": "HABIS50",
+        "discount_type": DiscountType.PERCENT,
+        "value": 5_000,  # 50.00% in bps (quota exhausted)
+        "max_discount": 20_000,
+        "min_spend": 10_000,
+        "quota": 10,
+        "used": 10,
+        "start_offset_days": -7,
+        "end_offset_days": 30,
+        "active": True,
+    },
+    {
+        "code": "SULTAN25",
+        "discount_type": DiscountType.PERCENT,
+        "value": 2_500,  # 25.00% in bps (high min_spend)
+        "max_discount": 100_000,
+        "min_spend": 300_000,
+        "quota": 25,
+        "used": 0,
+        "start_offset_days": -7,
+        "end_offset_days": 30,
+        "active": True,
+    },
+]
+
+
+def seed_promos(db: Session) -> list[Promo]:
+    """Idempotently upsert the 5 standard promos (active, fixed, expired, exhausted, high min_spend)."""
+    now = clock.now()
+    existing_by_code = {
+        p.code: p
+        for p in db.scalars(
+            select(Promo).where(Promo.code.in_([item["code"] for item in SEED_PROMOS]))
+        ).all()
+    }
+
+    result: list[Promo] = []
+    for item in SEED_PROMOS:
+        valid_from = now + timedelta(days=item["start_offset_days"])
+        valid_to = now + timedelta(days=item["end_offset_days"])
+        promo = existing_by_code.get(item["code"])
+        if promo is None:
+            promo = Promo(
+                code=item["code"],
+                discount_type=item["discount_type"],
+                value=item["value"],
+                max_discount=item["max_discount"],
+                min_spend=item["min_spend"],
+                quota=item["quota"],
+                used=item["used"],
+                valid_from=valid_from,
+                valid_to=valid_to,
+                active=item["active"],
+                created_at=now,
+                updated_at=now,
+            )
+            db.add(promo)
+        else:
+            promo.discount_type = item["discount_type"]
+            promo.value = item["value"]
+            promo.max_discount = item["max_discount"]
+            promo.min_spend = item["min_spend"]
+            promo.quota = item["quota"]
+            promo.used = item["used"]
+            promo.valid_from = valid_from
+            promo.valid_to = valid_to
+            promo.active = item["active"]
+            promo.updated_at = now
+        result.append(promo)
+
+    db.commit()
+    for promo in result:
+        db.refresh(promo)
     return result

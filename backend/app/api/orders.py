@@ -17,6 +17,7 @@ from app.schemas.order import (
     OrderPayResponse,
     OrderResponse,
 )
+from app.schemas.promo import ApplyPromoRequest
 from app.services.order_service import (
     advance_order_fulfillment,
     cancel_order,
@@ -26,6 +27,7 @@ from app.services.order_service import (
     pay_order_with_wallet,
     submit_draft_order,
 )
+from app.services.promo_service import apply_promo_to_order, remove_promo_from_order
 
 router = APIRouter(tags=["orders"])
 
@@ -92,6 +94,27 @@ def submit_order(
 ) -> OrderResponse:
     """Transition a DRAFT order to PENDING_PAYMENT and start its 15-minute timer."""
     return submit_draft_order(db, current_user, order_id)
+
+
+@router.post("/orders/{order_id}/apply-promo", response_model=OrderResponse)
+def apply_order_promo(
+    order_id: uuid.UUID,
+    payload: ApplyPromoRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> OrderResponse:
+    """Apply or replace a promotional code on an unpaid (`DRAFT` / `PENDING_PAYMENT`) order."""
+    return apply_promo_to_order(db, current_user, order_id, payload.code)
+
+
+@router.delete("/orders/{order_id}/promo", response_model=OrderResponse)
+def detach_order_promo(
+    order_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> OrderResponse:
+    """Remove an applied promo from an unpaid order and restore full total."""
+    return remove_promo_from_order(db, current_user, order_id)
 
 
 @router.post("/orders/{order_id}/pay", response_model=OrderPayResponse)

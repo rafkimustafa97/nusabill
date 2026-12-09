@@ -130,3 +130,18 @@ Dokumen ini adalah sumber kebenaran pendamping [`docs/SPEC.md`](./SPEC.md) yang 
   5. **Real-Time Expiry Guard & Urutan Lock Anti-Deadlock:**
      - Pada `POST /orders/{id}/pay`, baris `orders` dikunci lebih dulu (`SELECT ... FOR UPDATE`), diikuti `lock_user_wallet(order.user_id)` (`Order -> Wallet`).
      - Jika `order.status == PENDING_PAYMENT` tetapi `order.expires_at <= clock.now()`, status order langsung ditransisikan ke `EXPIRED` (di-commit) dan request ditolak dengan `409 INVALID_STATE_TRANSITION` tanpa memotong saldo, meskipun job `POST /test/run-expiry` belum sempat dipanggil.
+
+---
+
+## ADR-010: Urutan Validasi Promo, Batas Inklusif Masa Berlaku, Konsumsi Kuota Atomik Saat `PAID`, & Pelunasan `total = 0` (Fase 6)
+- **Tanggal:** 2026-12-09
+- **Status:** Disetujui
+- **Keputusan:**
+  1. **Urutan Validasi & Batas Inklusif (`BR-03`):** Evaluasi kelayakan promo selalu memeriksa secara berurutan:
+     1. Tidak ditemukan atau `active = false` -> `404 NOT_FOUND`
+     2. Di luar masa berlaku tertutup `[valid_from, valid_to]` (`clock.now() < valid_from` atau `clock.now() > valid_to`) -> `422 PROMO_EXPIRED`
+     3. Kuota habis (`used >= quota`) -> `422 PROMO_QUOTA_EXHAUSTED`
+     4. Subtotal kurang dari batas minimum (`order.subtotal < min_spend`) -> `422 PROMO_MIN_SPEND`
+  2. **Siklus Kuota & Urutan Lock Anti-Deadlock:** `POST /orders/{id}/apply-promo` (dan pendamping `DELETE /orders/{id}/promo`) hanya boleh dijalankan pada status `DRAFT` atau `PENDING_PAYMENT` yang belum expired (`409 INVALID_STATE_TRANSITION` pada status lain) dan tidak mengubah `promos.used`. Saat `POST /orders/{id}/pay`, urutan penguncian baris dikunci menjadi **`1. Order (FOR UPDATE)` -> `2. Promo (FOR UPDATE, bila ada)` -> `3. Wallet (FOR UPDATE)`**, memvalidasi ulang kelayakan promo sebelum mendebit saldo, dan menaikkan `promos.used += 1` secara atomik.
+  3. **Penanganan Diskon Penuh (`orders.total == 0`):** Jika promo (`10000 bps` atau `FIXED >= subtotal`) menghasilkan `orders.total == 0`, pembayaran pada `POST /orders/{id}/pay` tetap mengonsumsi kuota promo (`used += 1`) dan melunasi order menjadi `PAID` tanpa membuat baris `wallet_ledger` atau `payment_attempts` bernilai Rp0 (`OrderPayResponse.attempt_id = None`), sehingga seluruh constraint PostgreSQL (`amount > 0`, `ledger.amount <> 0`) dan invariant `balance == SUM(ledger)` tetap 100% murni.
+  4. **Validasi Admin CRUD Promo & Seed Standar:** Kode promo dinormalisasi uppercase `^[A-Z0-9_-]{2,64}$` (`409 CONFLICT` bila duplikat). `PUT /admin/promos/{id}` menolak `quota < promo.used`, `valid_to <= valid_from`, `PERCENT` di luar `1..10000 bps`, dan pengisian `max_discount` pada tipe `FIXED` dengan `422 VALIDATION_ERROR`. Seluruh aksi CRUD mencatat `PROMO_CREATE`, `PROMO_UPDATE`, dan `PROMO_DELETE` di `audit_logs` (**BR-10**). `seed_service.py` menyertakan `seed_promos()` idempoten dengan 5 kondisi promo standar.
