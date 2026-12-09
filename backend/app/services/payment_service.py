@@ -34,6 +34,7 @@ from app.schemas.payment import (
     PaymentCallbackRequest,
     PaymentCallbackResponse,
 )
+from app.services.invoice_service import ensure_invoice_for_paid_order_in_tx
 from app.services.order_state import (
     TransitionActor,
     actor_from_role,
@@ -233,6 +234,7 @@ def execute_order_wallet_payment(
         apply_order_transition(order, OrderStatus.PAID, actor)
         order.paid_at = now
         order.updated_at = now
+        ensure_invoice_for_paid_order_in_tx(db, order=order, issued_at=now)
         db.commit()
         db.refresh(order)
         return OrderPayResponse(
@@ -454,6 +456,7 @@ def execute_order_wallet_payment(
     apply_order_transition(order, OrderStatus.PAID, actor)
     order.paid_at = now
     order.updated_at = now
+    ensure_invoice_for_paid_order_in_tx(db, order=order, issued_at=now)
 
     db.commit()
     db.refresh(order)
@@ -763,6 +766,7 @@ def process_fake_gateway_callback(
         apply_order_transition(order, OrderStatus.PAID, TransitionActor.SYSTEM)
         order.paid_at = now
         order.updated_at = now
+        ensure_invoice_for_paid_order_in_tx(db, order=order, issued_at=now)
 
         event.processed_at = now
         event.processing_result = "PROCESSED_PAID"

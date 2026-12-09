@@ -8,6 +8,7 @@ from app.api.orders import router as orders_router
 from app.api.payments import router as payments_router
 from app.api.products import router as products_router
 from app.api.promos import router as promos_router
+from app.api.refunds import router as refunds_router
 from app.api.system import router as system_router
 from app.api.test_hooks import router as test_hooks_router
 from app.api.wallet import router as wallet_router
@@ -45,6 +46,7 @@ def create_app() -> FastAPI:
     application.include_router(wallet_router)
     application.include_router(orders_router)
     application.include_router(payments_router)
+    application.include_router(refunds_router)
     application.include_router(test_hooks_router)
 
     return application

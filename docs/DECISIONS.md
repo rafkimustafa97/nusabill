@@ -163,3 +163,23 @@ Dokumen ini adalah sumber kebenaran pendamping [`docs/SPEC.md`](./SPEC.md) yang 
      - Jika signature tidak valid (**BR-13**), baris `payment_events` (`signature_valid = false`, `processing_result = "REJECTED_INVALID_SIGNATURE"`) **di-commit terlebih dahulu** sebelum melempar `401 WEBHOOK_SIGNATURE_INVALID`, sehingga bukti forensik tidak ikut ter-rollback.
      - Event dengan `(provider, provider_event_id)` yang sudah pernah diproses valid mengembalikan respons idempoten (`duplicate = true`) tanpa memproses ulang (**BR-11**).
      - Event baru untuk attempt yang sudah berada di status final (`PAID`, `FAILED`, `CANCELLED`, `EXPIRED`, `REFUNDED`) tetap dicatat di `payment_events` namun diabaikan (`IGNORED_ALREADY_FINAL`) agar status tidak pernah mundur atau memotong saldo dua kali (**BR-12**).
+
+---
+
+## ADR-012: Penomoran Invoice Sekuensial Bulanan Concurrency-Safe, Jendela Refund Inklusif 7 Hari, Batas CS Approve vs Reject, & Rekonsiliasi Attempt (Fase 8)
+- **Tanggal:** 2026-12-10
+- **Status:** Disetujui
+- **Keputusan:**
+  1. **Invoice Otomatis di Seluruh Jalur `PAID` & Advisory Lock Bulanan (`NB-YYYYMM-000001`):**
+     - `ensure_invoice_for_paid_order_in_tx()` dipanggil secara atomik dalam transaksi DB yang sama pada ketiga jalur pelunasan order (`success`, diskon penuh `orders.total == 0`, dan `delayed-callback PAID`).
+     - Penomoran urut per bulan UTC (`NB-YYYYMM-XXXXXX` berdasarkan `clock.now()`) diserialisasi menggunakan transaction-scoped PostgreSQL advisory lock `pg_advisory_xact_lock(hashtext('nusabill:invoice_seq:' || yyyymm))`, sehingga bebas *race condition* tanpa menambah tabel di luar skema 14 tabel.
+     - `GET /orders/{id}/invoice` merender HTML ramah cetak dengan `html.escape(..., quote=True)` pada seluruh field dinamis, header `X-Content-Type-Options: nosniff`, atribut `data-testid` deterministik, dan menegakkan isolasi `404 NOT_FOUND` (**BR-07** maupun order yang belum pernah `PAID`).
+  2. **Jendela Waktu Refund 7 Hari Inklusif & Guard Order `Rp0` (`BR-05`):**
+     - Batas pengajuan refund maksimal 7 hari sejak `paid_at` bersifat **inklusif** `[paid_at, paid_at + 7 hari]`: `clock.now() - paid_at <= 7 hari` (termasuk tepat `7 hari 0 detik`) diterima, sedangkan `> 7 hari` ditolak `422 REFUND_WINDOW_EXPIRED`.
+     - Order `PAID`/`COMPLETED` dengan `orders.total == 0` (diskon promo 100%) ditolak bersih `422 VALIDATION_ERROR` agar selaras dengan constraint DB `ck_refunds_amount_positive`.
+  3. **Batas Wewenang CS `Rp500.000` Khusus `APPROVE` & Segregation of Duties (`BR-06`, `BR-23`):**
+     - `CS` yang meng-**approve** refund dengan `amount > Rp500.000` ditolak `403 REFUND_LIMIT_EXCEEDED` (`amount == Rp500.000` diizinkan; di atasnya hanya `ADMIN`).
+     - `CS` tetap diizinkan me-**reject** refund dengan nominal berapa pun (termasuk `> Rp500.000`) selama menyertakan `reason` wajib dan memenuhi **BR-23** (`decided_by != requested_by`, pelanggaran mengembalikan `403 FORBIDDEN`).
+  4. **Hierarki Penguncian Baris & Konsistensi Rekonsiliasi `payment_attempts` (`BR-21`, `BR-22`):**
+     - Keputusan `approve`/`reject` selalu mengunci baris dalam urutan global anti-deadlock: **`1. Order (FOR UPDATE)` -> `2. Refund (FOR UPDATE)` -> `3. Promo (FOR UPDATE, bila ada)` -> `4. Wallet (FOR UPDATE, saat approve)`**.
+     - Saat refund ke `WALLET` disetujui, `payment_attempts.status` asli tetap `PAID` agar rekonsiliasi historis harian **BR-22** (`attempt PAID == ledger PURCHASE`) tetap utuh, sedangkan pengembalian dana tercatat pada `refunds (APPROVED)`, `wallet_ledger (type=REFUND, ref_type=REFUND)`, pengembalian kuota `promos.used -= 1`, dan `audit_logs` (`REFUND_APPROVE` / `REFUND_REJECT`).
