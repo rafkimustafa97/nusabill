@@ -16,6 +16,7 @@ from app.main import create_app
 from app.models.billing import AuditLog
 from app.models.catalog import Product
 from app.models.enums import ProductCategory, UserRole, UserStatus
+from app.models.order import OrderItem
 from app.models.user import User
 from app.services.seed_service import SEED_PRODUCTS, seed_catalog_products
 
@@ -33,12 +34,14 @@ def ensure_migrated_schema() -> Generator[None, None, None]:
 
 @pytest.fixture
 def clean_catalog() -> Generator[None, None, None]:
-    """Isolate catalog products table per test so counts and pagination are deterministic."""
+    """Isolate catalog products table per test (clearing referencing order_items first)."""
     with SessionLocal() as db:
+        db.execute(delete(OrderItem))
         db.execute(delete(Product))
         db.commit()
     yield
     with SessionLocal() as db:
+        db.execute(delete(OrderItem))
         db.execute(delete(Product))
         db.commit()
 

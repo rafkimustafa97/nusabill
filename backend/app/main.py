@@ -4,6 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.auth import router as auth_router
+from app.api.orders import router as orders_router
 from app.api.products import router as products_router
 from app.api.system import router as system_router
 from app.api.test_hooks import router as test_hooks_router
@@ -39,6 +40,7 @@ def create_app() -> FastAPI:
     application.include_router(auth_router)
     application.include_router(products_router)
     application.include_router(wallet_router)
+    application.include_router(orders_router)
     application.include_router(test_hooks_router)
 
     return application

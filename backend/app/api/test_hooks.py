@@ -5,7 +5,9 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.deps import require_test_access
+from app.schemas.order import ExpiryJobResponse
 from app.schemas.wallet import InvariantsCheckResponse
+from app.services.order_service import run_order_expiry_job
 from app.services.wallet_service import check_all_wallet_invariants
 
 router = APIRouter(
@@ -19,3 +21,9 @@ router = APIRouter(
 def get_invariants(db: Session = Depends(get_db)) -> InvariantsCheckResponse:
     """Verify wallet balance >= 0 and balance == SUM(wallet_ledger.amount) across all wallets."""
     return check_all_wallet_invariants(db)
+
+
+@router.post("/run-expiry", response_model=ExpiryJobResponse)
+def trigger_order_expiry(db: Session = Depends(get_db)) -> ExpiryJobResponse:
+    """Manually run the 15-minute PENDING_PAYMENT order expiry job using virtual clock."""
+    return run_order_expiry_job(db)

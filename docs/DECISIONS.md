@@ -113,3 +113,20 @@ Dokumen ini adalah sumber kebenaran pendamping [`docs/SPEC.md`](./SPEC.md) yang 
   3. **Stub Top-Up Instan & Idempotency:** Pada Fase 4, `POST /wallet/topup` membuat `PaymentAttempt` (`purpose = TOPUP`, `provider = FAKE`, `method_type = VA`, `channel = FAKE_INSTANT_TOPUP`, `fee = 0`, `amount = nominal`, `paid_amount = nominal`, `status = PAID`) dan baris `WalletLedger(type = TOPUP, ref_type = PAYMENT_ATTEMPT)` dalam satu transaksi DB. Header opsional `Idempotency-Key` didukung penuh (**BR-02**: key + nominal sama mengembalikan hasil idempoten tanpa kredit ganda; key sama + nominal beda mengembalikan `409 IDEMPOTENCY_CONFLICT`).
   4. **Determinisme Ledger & Invariant Check:** `GET /me/ledger` diurutkan `created_at DESC, id DESC`. Helper `assert_wallet_invariant(db, wallet_id)` dan endpoint `GET /test/invariants` memverifikasi `wallets.balance >= 0` dan `wallets.balance == COALESCE(SUM(wallet_ledger.amount), 0)`.
   5. **Guard Endpoint `/test/*`:** Dependency `require_test_access` menolak akses dengan **`404 NOT_FOUND`** (bukan `401`/`403`) apabila `APP_ENV == "production"` atau header `X-Test-Secret` tidak cocok (`secrets.compare_digest`).
+
+---
+
+## ADR-009: State Machine Order Terpusat, Dukungan Siklus `DRAFT` & Pemenuhan, Real-Time Expiry Guard, & Lock Ordering (Fase 5)
+- **Tanggal:** 2026-12-09
+- **Status:** Disetujui
+- **Keputusan:**
+  1. **Tabel Transisi Tunggal (`app/services/order_state.py`):** Seluruh 11 transisi valid beserta aktor yang diizinkan (`CUSTOMER`, `CS`, `ADMIN`, `SYSTEM`) didefinisikan secara deklaratif di `ORDER_TRANSITIONS`. Segala percobaan transisi di luar tabel (termasuk lompatan `PAID -> COMPLETED` saat normal) ditolak dengan `409 INVALID_STATE_TRANSITION`.
+  2. **Dukungan Penuh Siklus `DRAFT` & Pemenuhan (`PROCESSING`/`COMPLETED`):**
+     - `POST /orders` menerima `as_draft: bool = False` (default `False` langsung membuat `PENDING_PAYMENT` dengan `expires_at = clock.now() + 15 menit`; `as_draft = True` membuat `DRAFT` tanpa `expires_at`).
+     - `POST /orders/{id}/submit` mentransisikan `DRAFT -> PENDING_PAYMENT` dan menetapkan `expires_at = clock.now() + 15 menit`.
+     - `POST /orders/{id}/status` (khusus `CS` dan `ADMIN`, body `{status: "PROCESSING" | "COMPLETED"}`) memajukan pemenuhan order melalui `order_state.py` sehingga seluruh state machine dapat diuji end-to-end lewat API.
+  3. **Pengabaian Harga Client & Agregasi Item:** `OrderItemInput` menerima field opsional `unit_price`/`price` dari client namun mengabaikannya 100% dan selalu memakai `Product.price` aktif dari DB. Item dengan `product_id` duplikat dalam satu request digabungkan kuantitasnya secara deterministik.
+  4. **Aturan Pembuatan Atas Nama Customer (`customer_id`) & `BR-07`:** `CUSTOMER` yang mengirim `customer_id` ditolak `403 FORBIDDEN`. `CS`/`ADMIN` wajib menyertakan `customer_id` milik `CUSTOMER` berstatus `ACTIVE` (`422 VALIDATION_ERROR` bila kosong, `404 NOT_FOUND` bila tidak ditemukan/bukan customer). `CUSTOMER` yang mengakses (`GET`/`submit`/`pay`/`cancel`) order milik customer lain selalu menerima `404 NOT_FOUND` (**BR-07**).
+  5. **Real-Time Expiry Guard & Urutan Lock Anti-Deadlock:**
+     - Pada `POST /orders/{id}/pay`, baris `orders` dikunci lebih dulu (`SELECT ... FOR UPDATE`), diikuti `lock_user_wallet(order.user_id)` (`Order -> Wallet`).
+     - Jika `order.status == PENDING_PAYMENT` tetapi `order.expires_at <= clock.now()`, status order langsung ditransisikan ke `EXPIRED` (di-commit) dan request ditolak dengan `409 INVALID_STATE_TRANSITION` tanpa memotong saldo, meskipun job `POST /test/run-expiry` belum sempat dipanggil.
