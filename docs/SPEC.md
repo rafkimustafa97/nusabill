@@ -14,7 +14,7 @@ Dokumen ini adalah sumber kebenaran bersama docs/DECISIONS.md. Jika kode, test, 
 
 2. ROLE DAN HAK AKSES
 - CUSTOMER: melihat dan mengelola data miliknya sendiri (profil, saldo, mutasi, order, invoice, refund) dan melihat katalog produk aktif. Tidak boleh melihat data customer lain dan tidak boleh approve atau reject refund.
-- CS: mencari customer, melihat semua order, membuat order dan mengajukan refund atas nama customer, approve atau reject refund sampai Rp500.000. Tidak boleh mengubah katalog, promo, atau user, dan tidak boleh menyetujui refund di atas batas.
+- CS: mencari customer, melihat semua order, membuat order dan mengajukan refund atas nama customer, approve refund sampai Rp500.000, serta reject refund. Tidak boleh mengubah katalog, promo, atau user, dan tidak boleh menyetujui refund di atas batas.
 - ADMIN: semua hak CS tanpa batas nominal refund, ditambah CRUD produk dan promo, kelola user, dan membaca audit log. Tidak boleh mengubah atau menghapus audit log. Tidak boleh menurunkan role dirinya sendiri.
 - Tanpa token: 401 UNAUTHORIZED. Role tidak berhak: 403 FORBIDDEN. Resource milik customer lain: 404 NOT_FOUND.
 
@@ -88,4 +88,5 @@ PAYMENT_AMOUNT_OUT_OF_RANGE: 422
 PAYMENT_ATTEMPT_NOT_PENDING: 409
 WEBHOOK_SIGNATURE_INVALID: 401
 SERVICE_UNAVAILABLE: 503
+INTERNAL_ERROR: 500
 Format error: {code, message, details}.

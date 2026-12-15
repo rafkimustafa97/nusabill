@@ -108,7 +108,7 @@ Dokumen ini adalah sumber kebenaran pendamping [`docs/SPEC.md`](./SPEC.md) yang 
 - **Tanggal:** 2026-12-09
 - **Status:** Disetujui
 - **Keputusan:**
-  1. **Akses Role & Kepastian Baris Wallet:** Endpoint `/me/wallet`, `/me/ledger`, dan `/wallet/topup` khusus untuk `CUSTOMER` (`require_role(UserRole.CUSTOMER)`). Helper `ensure_customer_wallet()` menggunakan `INSERT ... ON CONFLICT (user_id) DO NOTHING` sebelum `SELECT ... FOR UPDATE` agar wallet selalu tersedia tanpa *race condition*.
+  1. **Akses Role & Kepastian Baris Wallet:** Endpoint `/me/wallet`, `/me/ledger`, dan `/wallet/topup` khusus untuk `CUSTOMER` (`require_role(UserRole.CUSTOMER)`). Helper `ensure_user_wallet()` menggunakan `INSERT ... ON CONFLICT (user_id) DO NOTHING` sebelum `SELECT ... FOR UPDATE` agar wallet selalu tersedia tanpa *race condition*.
   2. **Batas Top-Up & Kode Error Spesifik:** Validasi batas top-up per transaksi (`Rp10.000 <= amount <= Rp10.000.000`) dan batas akumulasi harian UTC (`<= Rp20.000.000` berdasarkan `clock.now()`) diperiksa di bawah row lock `wallets` (`SELECT ... FOR UPDATE`), dan pelanggarannya mengembalikan `422 PAYMENT_AMOUNT_OUT_OF_RANGE` (`docs/SPEC.md` Bagian 1 & **BR-18**).
   3. **Stub Top-Up Instan & Idempotency:** Pada Fase 4, `POST /wallet/topup` membuat `PaymentAttempt` (`purpose = TOPUP`, `provider = FAKE`, `method_type = VA`, `channel = FAKE_INSTANT_TOPUP`, `fee = 0`, `amount = nominal`, `paid_amount = nominal`, `status = PAID`) dan baris `WalletLedger(type = TOPUP, ref_type = PAYMENT_ATTEMPT)` dalam satu transaksi DB. Header opsional `Idempotency-Key` didukung penuh (**BR-02**: key + nominal sama mengembalikan hasil idempoten tanpa kredit ganda; key sama + nominal beda mengembalikan `409 IDEMPOTENCY_CONFLICT`).
   4. **Determinisme Ledger & Invariant Check:** `GET /me/ledger` diurutkan `created_at DESC, id DESC`. Helper `assert_wallet_invariant(db, wallet_id)` dan endpoint `GET /test/invariants` memverifikasi `wallets.balance >= 0` dan `wallets.balance == COALESCE(SUM(wallet_ledger.amount), 0)`.
@@ -152,17 +152,20 @@ Dokumen ini adalah sumber kebenaran pendamping [`docs/SPEC.md`](./SPEC.md) yang 
 - **Tanggal:** 2026-12-09
 - **Status:** Disetujui
 - **Keputusan:**
-  1. **Header `Idempotency-Key` Wajib & Deteksi Konflik (`BR-02`):** `POST /orders/{id}/pay` mewajibkan header `Idempotency-Key` (`1..128` karakter non-spasi; hilang/kosong -> `422 VALIDATION_ERROR`) dan menerima body JSON opsional `OrderPayRequest` (`{note?: str}`). Fingerprint kanonik `{"order_id": ..., "note": ...}` disimpan di `payment_attempts.request_payload`. Key sama + fingerprint sama mengembalikan hasil attempt sebelumnya secara idempoten; key sama + fingerprint berbeda mengembalikan `409 IDEMPOTENCY_CONFLICT`.
+  1. **Header `Idempotency-Key` Wajib & Deteksi Konflik (`BR-02`):** `POST /orders/{id}/pay` mewajibkan header `Idempotency-Key` (`1..128` karakter non-spasi; hilang/kosong -> `422 VALIDATION_ERROR`) dan menerima body JSON opsional `OrderPayRequest` (`{note?: str}`). Fingerprint kanonik `{"order_id": ..., "method": "WALLET", "note": ...}` disimpan di `payment_attempts.request_payload`. Key sama + fingerprint sama mengembalikan hasil attempt sebelumnya secara idempoten; key sama + fingerprint berbeda mengembalikan `409 IDEMPOTENCY_CONFLICT`.
   2. **Perilaku 4 Mode Fake Gateway (`POST /test/payment-mode`):**
      - `success` (default): Mendebit wallet, mengonsumsi kuota promo, melunasi attempt & order menjadi `PAID`, dan mencatat `payment_events` (`payment.paid`).
-     - `fail`: Mencatat `payment_attempts` (`FAILED`) dan `payment_events` (`payment.failed`); saldo & kuota promo utuh; order tetap `PENDING_PAYMENT`.
-     - `timeout`: Mencatat `payment_attempts` (`FAILED`, `reason="timeout"`) dan `payment_events` (`payment.timeout`); saldo & kuota promo utuh; order tetap `PENDING_PAYMENT` dan aman dicoba ulang dengan `Idempotency-Key` baru.
+     - `fail`: Mencatat `payment_attempts` (`FAILED`, `response_payload={"gateway_mode": "fail", "retriable": true}`) dan `payment_events` (`payment.failed`); saldo & kuota promo utuh; order tetap `PENDING_PAYMENT`.
+     - `timeout`: Mencatat `payment_attempts` (`FAILED`, `response_payload={"gateway_mode": "timeout", "retriable": true}`) dan `payment_events` (`payment.timeout`); saldo & kuota promo utuh; order tetap `PENDING_PAYMENT` dan aman dicoba ulang dengan `Idempotency-Key` baru.
      - `delayed-callback`: Melakukan pre-check saldo cukup (`409 INSUFFICIENT_BALANCE` bila kurang) tanpa memotong saldo atau kuota promo dulu, membatalkan attempt `PENDING` lama pada order tersebut (**BR-16**), lalu membuat `payment_attempts` (`PENDING`) + `payment_events` (`payment.pending`). Saldo & kuota promo baru dieksekusi secara atomik ketika callback `PAID` valid diterima.
   3. **Forensik HMAC Callback (`POST /payments/callback` — `BR-11`, `BR-12`, `BR-13`):**
      - Signature diverifikasi dengan `HMAC-SHA256(WEBHOOK_SECRET, raw_body_bytes)` pada header `X-Webhook-Signature` menggunakan `hmac.compare_digest`.
      - Jika signature tidak valid (**BR-13**), baris `payment_events` (`signature_valid = false`, `processing_result = "REJECTED_INVALID_SIGNATURE"`) **di-commit terlebih dahulu** sebelum melempar `401 WEBHOOK_SIGNATURE_INVALID`, sehingga bukti forensik tidak ikut ter-rollback.
      - Event dengan `(provider, provider_event_id)` yang sudah pernah diproses valid mengembalikan respons idempoten (`duplicate = true`) tanpa memproses ulang (**BR-11**).
-     - Event baru untuk attempt yang sudah berada di status final (`PAID`, `FAILED`, `CANCELLED`, `EXPIRED`, `REFUNDED`) tetap dicatat di `payment_events` namun diabaikan (`IGNORED_ALREADY_FINAL`) agar status tidak pernah mundur atau memotong saldo dua kali (**BR-12**).
+     - Event baru untuk attempt yang sudah berada di status final (`PAID`, `FAILED`, `CANCELLED`, `EXPIRED`, `REFUNDED`) tetap dicatat di `payment_events` namun diabaikan (`IGNORED_TERMINAL_<STATUS>`, misal `IGNORED_TERMINAL_PAID`) agar status tidak pernah mundur atau memotong saldo dua kali (**BR-12**).
+  4. **Batasan Scope Tahap A (Fase 7) vs Tahap C (`Fase 7B–7G`):**
+     - Pada Tahap A (Fase 7), alur pembayaran hanya menggunakan metode `WALLET` (`fee = 0`). Karena mode `delayed-callback` pada `WALLET` tidak mendebit saldo saat attempt `PENDING`, callback terlambat setelah order `EXPIRED` mencatat `AuditLog(LATE_CALLBACK_ON_EXPIRED_ORDER)` tanpa mengkreditkan saldo `ADJUSTMENT`.
+     - Kode error `PAYMENT_METHOD_INACTIVE` (`422`), `PAYMENT_ATTEMPT_NOT_PENDING` (`409`), serta mekanisme multi-metode (`BR-14` kurang/lebih bayar VA, pengkreditan `ADJUSTMENT` dana eksternal pasca-expire `BR-15`, `BR-17` `payment_method_config`, `BR-19` fee > 0, `BR-20` split payment, `BR-21` refund ke metode asal, dan `BR-22` laporan rekonsiliasi) dijadwalkan untuk **Tahap C (`Fase 7B–7G`)**.
 
 ---
 
@@ -180,6 +183,38 @@ Dokumen ini adalah sumber kebenaran pendamping [`docs/SPEC.md`](./SPEC.md) yang 
   3. **Batas Wewenang CS `Rp500.000` Khusus `APPROVE` & Segregation of Duties (`BR-06`, `BR-23`):**
      - `CS` yang meng-**approve** refund dengan `amount > Rp500.000` ditolak `403 REFUND_LIMIT_EXCEEDED` (`amount == Rp500.000` diizinkan; di atasnya hanya `ADMIN`).
      - `CS` tetap diizinkan me-**reject** refund dengan nominal berapa pun (termasuk `> Rp500.000`) selama menyertakan `reason` wajib dan memenuhi **BR-23** (`decided_by != requested_by`, pelanggaran mengembalikan `403 FORBIDDEN`).
-  4. **Hierarki Penguncian Baris & Konsistensi Rekonsiliasi `payment_attempts` (`BR-21`, `BR-22`):**
+  4. **Hierarki Penguncian Baris, Endpoint Detail Satuan, & Konsistensi Rekonsiliasi `payment_attempts` (`BR-07`, `BR-21`, `BR-22`):**
      - Keputusan `approve`/`reject` selalu mengunci baris dalam urutan global anti-deadlock: **`1. Order (FOR UPDATE)` -> `2. Refund (FOR UPDATE)` -> `3. Promo (FOR UPDATE, bila ada)` -> `4. Wallet (FOR UPDATE, saat approve)`**.
+     - Selain `GET /refunds` berpaginasi, disediakan `GET /refunds/{id}` untuk pembacaan detail 1 refund dengan isolasi kepemilikan **BR-07** (`404 NOT_FOUND` bila diakses customer lain).
      - Saat refund ke `WALLET` disetujui, `payment_attempts.status` asli tetap `PAID` agar rekonsiliasi historis harian **BR-22** (`attempt PAID == ledger PURCHASE`) tetap utuh, sedangkan pengembalian dana tercatat pada `refunds (APPROVED)`, `wallet_ledger (type=REFUND, ref_type=REFUND)`, pengembalian kuota `promos.used -= 1`, dan `audit_logs` (`REFUND_APPROVE` / `REFUND_REJECT`).
+
+---
+
+## ADR-013: Perlindungan Self-Lockout Admin, Higiene Sesi Saat Suspend, Direktori Customer untuk CS, & Katalog Audit Log Append-Only (Fase 9)
+- **Tanggal:** 2026-12-14
+- **Status:** Disetujui
+- **Keputusan:**
+  1. **Perlindungan Self-Demotion & Self-Suspension Admin (`PATCH /admin/users/{id}`):**
+     - Seluruh endpoint `/admin/*` dikunci eksklusif untuk `ADMIN` (`require_role(UserRole.ADMIN)`).
+     - Seorang `ADMIN` yang memanggil `PATCH /admin/users/{self_id}` dengan `role != ADMIN` (*self-demotion*, `SPEC.md` Bagian 2) **maupun** `status != ACTIVE` (*self-suspension*) langsung ditolak dengan `403 FORBIDDEN` agar Admin tidak pernah mengunci dirinya sendiri dari sistem. Perubahan terhadap akun `ADMIN` lain tetap diizinkan.
+  2. **Higiene Sesi Refresh Token & Invariant Wallet Saat Mutasi User:**
+     - Saat akun user diubah menjadi `SUSPENDED`, seluruh `refresh_tokens` aktif milik user tersebut (`revoked_at IS NULL`) otomatis dicabut (`revoked_at = clock.now()`) dalam transaksi DB yang sama. Saat akun `SUSPENDED` diaktifkan kembali ke `ACTIVE`, counter `failed_login_count` dan `locked_until` dibersihkan.
+     - Saat akun staf (`CS`/`ADMIN`) diubah menjadi `CUSTOMER`, `ensure_user_wallet(db, user.id)` dipanggil dalam transaksi yang sama agar setiap `CUSTOMER` selalu memiliki baris `wallets(balance=0)`.
+  3. **Pemisahan Endpoint Pencarian Customer untuk `CS` (`GET /customers`):**
+     - Untuk memenuhi hak `CS` di `SPEC.md` Bagian 2 (*"CS: mencari customer"*) dan kebutuhan halaman `/cs/customers` (Fase 12) tanpa membuka `/admin/users` kepada non-Admin, disediakan endpoint `GET /customers` (`require_role(UserRole.CS, UserRole.ADMIN)`) yang secara permanen memfilter `User.role == CUSTOMER` dengan dukungan pencarian `q` (`email` / `full_name`, wildcard SQL di-escape).
+  4. **Idempotensi Audit `PATCH`, Filter Isolasi Paralel, & Pertahanan Berlapis `audit_logs` (`BR-10`):**
+     - `AdminUserResponse` dan snapshot `USER_UPDATE` pada `audit_logs` tidak pernah menyertakan `password_hash`. Request *no-op* pada `PATCH /admin/users/{id}` (nilai `role`/`status` tidak berubah) mengembalikan `200 OK` secara idempoten tanpa menyisipkan baris `USER_UPDATE` duplikat ke `audit_logs`.
+     - Selain filter wajib (`role`, `status` pada `GET /admin/users`; serta `actor_id`, `action`, `date_from`, `date_to` pada `GET /admin/audit-logs`), didukung pula filter opsional `q` pada `GET /admin/users` serta `entity_type` & `entity_id` pada `GET /admin/audit-logs` (memanfaatkan `ix_audit_logs_entity` untuk isolasi assertion test paralel).
+     - `GET /admin/audit-logs` bersifat murni *read-only* (tanpa route `PUT`/`PATCH`/`DELETE`, urutan deterministik `created_at DESC, id DESC`), diperkuat trigger PostgreSQL `trg_audit_logs_immutable` yang menolak `UPDATE` dan `DELETE` di level database.
+
+---
+
+## ADR-014: Pencatatan Kode Fallback `INTERNAL_ERROR: 500` & Penyelarasan Redaksi Hak Reject CS di `docs/SPEC.md` (Audit Kepatuhan Fase 0–9)
+- **Tanggal:** 2026-12-15
+- **Status:** Disetujui
+- **Konteks:** Audit Kepatuhan dan Penguncian Aturan terhadap Fase 0–9 menemukan bahwa: (1) handler fallback HTTP `500` di `app/core/errors.py:123` mengembalikan `INTERNAL_ERROR` yang belum tercantum di `docs/SPEC.md` Bagian 7, (2) redaksi `docs/SPEC.md` Bagian 2 baris 17 tentang hak `CS` melakukan `reject` refund tanpa batas nominal `Rp500.000` (selaras `BR-06`) memerlukan jejak ADR eksplisit sesuai Aturan Kerja #8, dan (3) detail nama helper serta payload di `ADR-008` dan `ADR-011` perlu diselaraskan dengan implementasi aktual.
+- **Keputusan:**
+  1. Menambahkan `INTERNAL_ERROR: 500` ke daftar kode error resmi di `docs/SPEC.md` Bagian 7 untuk merepresentasikan respons fallback exception tak terduga berformat `{code, message, details}`.
+  2. Mengukuhkan penyelarasan redaksi `docs/SPEC.md` Bagian 2 baris 17 (*"approve refund sampai Rp500.000, serta reject refund"*) agar konsisten dengan `SPEC.md` Bagian 1 baris 11, `BR-06`, dan `ADR-012`.
+  3. Menyelaraskan dokumentasi teknis pada `ADR-008` (`ensure_user_wallet()`) serta `ADR-011` (key `"method": "WALLET"` pada fingerprint idempotency, `response_payload={"gateway_mode": "timeout", "retriable": true}`, dan batasan scope Tahap A vs Tahap C `Fase 7B–7G`).
+- **Dampak:** `docs/SPEC.md`, `docs/DECISIONS.md` (`ADR-001`..`ADR-014`), dan implementasi Fase 0–9 memiliki ketertelusuran 1-ke-1 tanpa mengubah perilaku runtime aplikasi yang sudah teruji.
