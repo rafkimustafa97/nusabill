@@ -27,7 +27,7 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "users"
     __table_args__ = (
         CheckConstraint("failed_login_count >= 0", name="ck_users_failed_login_non_negative"),
-        Index("uq_users_email_lower", func.lower(func.btrim(func.cast(func.coalesce(None, ""), String)))),
+        Index("ix_users_role_status", "role", "status"),
     )
 
     email: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -66,10 +66,7 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
 
 
-# Replace placeholder index definition with clean functional unique index on lower(email)
-User.__table__.indexes.clear()
 Index("uq_users_email_lower", func.lower(User.__table__.c.email), unique=True)
-Index("ix_users_role_status", User.__table__.c.role, User.__table__.c.status)
 
 
 class RefreshToken(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):

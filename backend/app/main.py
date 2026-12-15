@@ -3,6 +3,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.admin import router as admin_router
 from app.api.auth import router as auth_router
 from app.api.orders import router as orders_router
 from app.api.payments import router as payments_router
@@ -47,6 +48,7 @@ def create_app() -> FastAPI:
     application.include_router(orders_router)
     application.include_router(payments_router)
     application.include_router(refunds_router)
+    application.include_router(admin_router)
     application.include_router(test_hooks_router)
 
     return application

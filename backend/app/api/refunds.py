@@ -70,8 +70,8 @@ def get_refunds_list(
     status_filter: RefundStatus | None = Query(default=None, alias="status"),
     order_id: uuid.UUID | None = Query(default=None),
     customer_id: uuid.UUID | None = Query(default=None),
-    page: int = Query(default=1),
-    page_size: int = Query(default=20),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> RefundListResponse:
