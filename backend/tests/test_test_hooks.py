@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
 
+from app.core.bug_flags import BugFlag, bug_flags, is_bug_enabled
 from app.core.clock import clock
 from app.core.config import get_settings
 from app.core.database import SessionLocal, engine
@@ -35,13 +36,15 @@ def ensure_migrated_schema() -> Generator[None, None, None]:
 
 @pytest.fixture(autouse=True)
 def restore_runtime_hooks() -> Generator[None, None, None]:
-    """Guarantee clock offset=0, payment mode='success', and fresh settings cache per test."""
+    """Guarantee clock offset=0, payment mode='success', bug overrides empty, and fresh settings."""
     clock.reset()
     payment_gateway_state.reset()
+    bug_flags.reset_runtime_overrides()
     get_settings.cache_clear()
     yield
     clock.reset()
     payment_gateway_state.reset()
+    bug_flags.reset_runtime_overrides()
     get_settings.cache_clear()
 
 
@@ -70,6 +73,8 @@ def test_all_test_endpoints_return_404_without_secret_or_in_production(
         ("POST", "/test/run-expiry", None),
         ("POST", "/test/payment-mode", {"mode": "success"}),
         ("GET", "/test/invariants", None),
+        ("GET", "/test/bugs", None),
+        ("POST", "/test/bugs", {"flags": {"BUG_WRONG_ROUNDING": True}}),
     ]
 
     # 1. Missing X-Test-Secret -> 404 NOT_FOUND
@@ -394,3 +399,98 @@ def test_clock_offset_and_advance_drive_deterministic_order_expiry(
     c_reset = hooks_client.post("/test/clock", headers=headers, json={"offset_seconds": 0})
     assert c_reset.status_code == 200
     assert c_reset.json()["offset_seconds"] == 0
+
+
+def test_bug_flags_hook_manages_runtime_overrides_and_reset_preserves_env_defaults(
+    hooks_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify `/test/bugs` contract, validation, two-layer reset, and production hard-off guard.
+
+    Intentionally tests ONLY the flag registry/hook contract and does NOT execute business
+    endpoints against active bugs (catching injected bugs is reserved for the QA test suite).
+    """
+    headers = _test_secret_headers()
+
+    # 1. Default state: all 8 core flags exist and default to False
+    init_resp = hooks_client.get("/test/bugs", headers=headers)
+    assert init_resp.status_code == 200
+    init_body = init_resp.json()
+    expected_names = [flag.value for flag in BugFlag]
+    assert list(init_body["flags"].keys()) == expected_names
+    assert all(val is False for val in init_body["flags"].values())
+    assert init_body["active_flags"] == []
+    assert init_body["runtime_overrides"] == {}
+
+    # 2. Validation: empty payload, unknown flag name, or non-strict boolean -> 422 VALIDATION_ERROR
+    assert hooks_client.post("/test/bugs", headers=headers, json={}).status_code == 422
+    assert (
+        hooks_client.post(
+            "/test/bugs",
+            headers=headers,
+            json={"flags": {"BUG_NON_EXISTENT": True}},
+        ).status_code
+        == 422
+    )
+    assert (
+        hooks_client.post(
+            "/test/bugs",
+            headers=headers,
+            json={"flags": {"BUG_DOUBLE_CHARGE": "true"}},
+        ).status_code
+        == 422
+    )
+
+    # 3. Runtime override via POST /test/bugs
+    toggle_resp = hooks_client.post(
+        "/test/bugs",
+        headers=headers,
+        json={"flags": {"BUG_IDOR_ORDER": True, "BUG_STATE_SKIP": True}},
+    )
+    assert toggle_resp.status_code == 200
+    assert toggle_resp.json()["active_flags"] == ["BUG_IDOR_ORDER", "BUG_STATE_SKIP"]
+    assert toggle_resp.json()["runtime_overrides"] == {
+        "BUG_IDOR_ORDER": True,
+        "BUG_STATE_SKIP": True,
+    }
+
+    # 4. Base env + POST /test/reset: clears runtime overrides while keeping container env defaults
+    monkeypatch.setenv("BUG_WRONG_ROUNDING", "true")
+    get_settings.cache_clear()
+
+    reset_resp = hooks_client.post("/test/reset", headers=headers)
+    assert reset_resp.status_code == 200
+
+    after_reset = hooks_client.get("/test/bugs", headers=headers)
+    assert after_reset.status_code == 200
+    after_body = after_reset.json()
+    assert after_body["runtime_overrides"] == {}
+    assert after_body["env_defaults"]["BUG_WRONG_ROUNDING"] is True
+    assert after_body["active_flags"] == ["BUG_WRONG_ROUNDING"]
+
+    # Runtime override can even temporarily disable an env-enabled flag, and reset=True restores env
+    override_off = hooks_client.post(
+        "/test/bugs",
+        headers=headers,
+        json={"flags": {"BUG_WRONG_ROUNDING": False}},
+    )
+    assert override_off.status_code == 200
+    assert override_off.json()["active_flags"] == []
+
+    explicit_reset = hooks_client.post(
+        "/test/bugs",
+        headers=headers,
+        json={"reset": True},
+    )
+    assert explicit_reset.status_code == 200
+    assert explicit_reset.json()["active_flags"] == ["BUG_WRONG_ROUNDING"]
+
+    # 5. Production hard-off safety: even if env & runtime override were set, production forces False
+    bug_flags.update_overrides({BugFlag.BUG_IDOR_ORDER: True})
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("JWT_SECRET", "prod-test-jwt-secret-at-least-32-characters-long")
+    monkeypatch.setenv("WEBHOOK_SECRET", "prod-test-webhook-secret-explicit")
+    get_settings.cache_clear()
+
+    for flag in BugFlag:
+        assert is_bug_enabled(flag) is False

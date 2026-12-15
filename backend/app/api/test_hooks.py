@@ -9,6 +9,8 @@ from app.core.payment_mode import payment_gateway_state
 from app.schemas.order import ExpiryJobResponse
 from app.schemas.payment import PaymentModeRequest, PaymentModeResponse
 from app.schemas.test_hooks import (
+    TestBugsRequest,
+    TestBugsResponse,
     TestClockRequest,
     TestClockResponse,
     TestResetResponse,
@@ -18,8 +20,10 @@ from app.schemas.test_hooks import (
 from app.schemas.wallet import InvariantsCheckResponse
 from app.services.order_service import run_order_expiry_job
 from app.services.test_hook_service import (
+    get_bug_flags_state,
     reset_and_seed_baseline,
     seed_custom_scenario,
+    update_bug_flags_state,
     update_virtual_clock,
 )
 from app.services.wallet_service import check_all_wallet_invariants
@@ -69,3 +73,15 @@ def set_fake_payment_mode(payload: PaymentModeRequest) -> PaymentModeResponse:
 def get_invariants(db: Session = Depends(get_db)) -> InvariantsCheckResponse:
     """Verify wallet balance >= 0 and balance == SUM(wallet_ledger.amount) across all wallets."""
     return check_all_wallet_invariants(db)
+
+
+@router.get("/bugs", response_model=TestBugsResponse)
+def read_bug_flags() -> TestBugsResponse:
+    """Inspect current effective, base-env, and runtime-override states of Phase 11 bug flags."""
+    return get_bug_flags_state()
+
+
+@router.post("/bugs", response_model=TestBugsResponse)
+def configure_bug_flags(payload: TestBugsRequest) -> TestBugsResponse:
+    """Toggle runtime Phase 11 `BUG_*` overrides or reset them back to base environment defaults."""
+    return update_bug_flags_state(payload)

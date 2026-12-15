@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.bug_flags import BugFlag, is_bug_enabled
 from app.core.clock import clock
 from app.core.errors import AppError
 from app.models.billing import AuditLog
@@ -72,7 +73,11 @@ def calculate_promo_discount(
         return 0
 
     if discount_type == DiscountType.PERCENT:
-        raw_discount = (subtotal * value) // 10_000
+        # BUG_INJECTION: BUG_WRONG_ROUNDING — round percentage discount UP (ceil) instead of DOWN (floor) (violates SPEC Section 5 & ADR-002)
+        if is_bug_enabled(BugFlag.BUG_WRONG_ROUNDING):
+            raw_discount = (subtotal * value + 9_999) // 10_000
+        else:
+            raw_discount = (subtotal * value) // 10_000
         capped = (
             min(raw_discount, max_discount)
             if max_discount is not None
@@ -107,7 +112,10 @@ def validate_promo_for_order(
     now_utc = _as_utc(now)
     valid_from_utc = _as_utc(promo.valid_from)
     valid_to_utc = _as_utc(promo.valid_to)
-    if now_utc < valid_from_utc or now_utc > valid_to_utc:
+    # BUG_INJECTION: BUG_PROMO_EXPIRED_OK — accept expired promos outside valid date window (violates BR-03)
+    if (now_utc < valid_from_utc or now_utc > valid_to_utc) and not is_bug_enabled(
+        BugFlag.BUG_PROMO_EXPIRED_OK
+    ):
         raise AppError(
             code="PROMO_EXPIRED",
             message="Promo code is outside its valid date window.",

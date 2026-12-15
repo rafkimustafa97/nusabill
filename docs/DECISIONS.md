@@ -237,3 +237,22 @@ Dokumen ini adalah sumber kebenaran pendamping [`docs/SPEC.md`](./SPEC.md) yang 
   3. **`POST /test/clock` (Operasi Jam Virtual Eksklusif):**
      - Menerima **tepat salah satu** dari `offset_seconds` (mengatur offset absolut terhadap UTC nyata; `0` untuk reset) **atau** `advance_seconds` (menggeser offset saat ini secara relatif/kumulatif); mengirim keduanya sekaligus atau keduanya kosong ditolak `422 VALIDATION_ERROR`.
 - **Dampak:** Suite otomasi QA dapat mereset state penuh dalam puluhan milidetik, melompat langsung ke skenario status order/refund mana pun dalam 1 panggilan HTTP tanpa melanggar `BR-09`, dan menguji waktu kedaluwarsa 15 menit maupun jendela refund 7 hari secara deterministik tanpa `sleep()`.
+
+---
+
+## ADR-016: Arsitektur Registry Dua Lapis Bug Injection (`Base Env` + `Runtime Override`) & Pelestarian Constraint Skema DB (Fase 11)
+- **Tanggal:** 2026-12-15
+- **Status:** Disetujui
+- **Konteks:** Fase 11 menyisipkan 8 feature flag `BUG_*` (`BUG_DOUBLE_CHARGE`, `BUG_NEGATIVE_BALANCE`, `BUG_PROMO_EXPIRED_OK`, `BUG_IDOR_ORDER`, `BUG_CS_REFUND_LIMIT`, `BUG_WRONG_ROUNDING`, `BUG_SLOW_CATALOG`, `BUG_STATE_SKIP`) untuk menguji ketajaman suite otomasi QA (*mutation-proof*). Diperlukan kejelasan desain terkait: (1) interaksi `BUG_DOUBLE_CHARGE` dengan `uq_payment_attempts_user_idempotency_key` dan status `PAID`, (2) interaksi `BUG_NEGATIVE_BALANCE` dengan constraint PostgreSQL `ck_wallets_balance_non_negative` tanpa melemahkan skema DB saat flag `OFF`, (3) interaksi `POST /test/reset` dengan env `BUG_*` pada job CI `mutation-proof`, dan (4) kalibrasi beban `BUG_SLOW_CATALOG` pada data 30 produk agar terdeteksi deterministik oleh k6.
+- **Keputusan:**
+  1. **Registry Dua Lapis (`app/core/bug_flags.py`) & Hard-Off Production:**
+     - `BugFlagRegistry` memisahkan nilai dasar environment container (`BUG_*`, default `false`) dari *runtime override* yang diatur melalui `POST /test/bugs` (dilengkapi `GET /test/bugs` untuk inspeksi state; keduanya dilindungi `require_test_access` -> `404` tanpa secret / di production).
+     - Saat `APP_ENV == "production"`, seluruh `is_bug_enabled(...)` dipaksa mengembalikan `False` tanpa kecuali.
+     - `POST /test/reset` memanggil `bug_flags.reset_runtime_overrides()` yang menghapus seluruh override runtime namun tetap mempertahankan nilai dasar environment container agar job CI `mutation-proof` berbasis `BUG_X=true` tidak terhapus oleh `beforeEach`.
+  2. **Pelestarian Constraint Skema PostgreSQL pada `BUG_DOUBLE_CHARGE` & `BUG_NEGATIVE_BALANCE`:**
+     - Tidak ada `CHECK` atau `UNIQUE` constraint PostgreSQL yang dihapus atau dilonggarkan.
+     - Pada `BUG_DOUBLE_CHARGE`, retry `POST /orders/{id}/pay` dengan `Idempotency-Key` yang sama melewati short-circuit idempotency, mendebit ulang wallet pada order `PAID` (mode `success`), dan menyimpan suffix unik internal (`<key>#dup-<hex>`) di kolom `payment_attempts.idempotency_key` agar pemotongan ganda benar-benar terjadi (`200 OK`) tanpa ter-rollback oleh `uq_payment_attempts_user_idempotency_key`.
+     - Pada `BUG_NEGATIVE_BALANCE`, `debit_wallet_in_tx` membaca `wallets` tanpa `SELECT ... FOR UPDATE`, melewatkan cek `wallet.balance < amount`, membuka *race window* 20ms (`time.sleep(0.02)`), mencatat debit penuh negatif di `wallet_ledger`, dan meng-clamp kolom `wallets.balance = max(0, unlocked_balance - amount)`. Dengan demikian constraint `ck_wallets_balance_non_negative` tetap utuh, sedangkan *overdraft* maupun *concurrent double-spend* lolos `200 OK` dengan `SUM(wallet_ledger.amount) < 0` dan langsung ditangkap oleh `GET /test/invariants`.
+  3. **Kalibrasi Deterministik `BUG_SLOW_CATALOG`:**
+     - `list_products` membungkus predikat `active` dan `category` ke ekspresi *non-sargable* (mematikan index `ix_products_category_active`) serta mengeksekusi loop N+1 query per baris halaman aktif disertai `pg_sleep(0.012)` (~`240–300ms` pada `page_size=20`) agar deterministik menembus threshold `p(95)` k6 tanpa memicu request timeout.
+- **Dampak:** Seluruh 8 bug flag inti aktif tepat di satu titik berpenanda `# BUG_INJECTION`, skema 14 tabel PostgreSQL tetap murni 100% saat flag `OFF`, dan dokumen serah-terima bug tersedia di `docs/BUG_INJECTION.md`.

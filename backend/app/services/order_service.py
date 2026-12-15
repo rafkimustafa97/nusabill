@@ -9,6 +9,7 @@ import uuid
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.bug_flags import BugFlag, is_bug_enabled
 from app.core.clock import clock
 from app.core.errors import AppError
 from app.models.catalog import Product
@@ -289,6 +290,15 @@ def get_order_detail(
     order = db.scalar(
         select(Order).options(selectinload(Order.items)).where(Order.id == order_id)
     )
+    # BUG_INJECTION: BUG_IDOR_ORDER — skip ownership check on GET /orders/{id} (violates BR-07)
+    if is_bug_enabled(BugFlag.BUG_IDOR_ORDER):
+        if order is None:
+            raise AppError(
+                code="NOT_FOUND",
+                message="Order not found.",
+                status_code=404,
+            )
+        return serialize_order(order)
     checked = _assert_order_access(order, current_user)
     return serialize_order(checked)
 

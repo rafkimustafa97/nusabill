@@ -47,6 +47,16 @@ class Settings(BaseSettings):
         alias="CORS_ORIGINS",
     )
 
+    # Phase 11 core bug injection feature flags (all default OFF; forced OFF in production)
+    bug_double_charge: bool = Field(default=False, alias="BUG_DOUBLE_CHARGE")
+    bug_negative_balance: bool = Field(default=False, alias="BUG_NEGATIVE_BALANCE")
+    bug_promo_expired_ok: bool = Field(default=False, alias="BUG_PROMO_EXPIRED_OK")
+    bug_idor_order: bool = Field(default=False, alias="BUG_IDOR_ORDER")
+    bug_cs_refund_limit: bool = Field(default=False, alias="BUG_CS_REFUND_LIMIT")
+    bug_wrong_rounding: bool = Field(default=False, alias="BUG_WRONG_ROUNDING")
+    bug_slow_catalog: bool = Field(default=False, alias="BUG_SLOW_CATALOG")
+    bug_state_skip: bool = Field(default=False, alias="BUG_STATE_SKIP")
+
     @property
     def cors_origin_list(self) -> list[str]:
         """Parse comma-separated CORS origins into a clean list."""

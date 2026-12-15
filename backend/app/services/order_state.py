@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from enum import StrEnum
 
+from app.core.bug_flags import BugFlag, is_bug_enabled
 from app.core.errors import AppError
 from app.models.enums import OrderStatus, UserRole
 from app.models.order import Order
@@ -123,6 +124,18 @@ def validate_order_transition(
         403 FORBIDDEN if the transition exists in the graph but `actor` is not permitted.
     """
     rule = ORDER_TRANSITIONS.get((from_status, to_status))
+    # BUG_INJECTION: BUG_STATE_SKIP — allow order to skip PROCESSING and jump PAID -> COMPLETED (violates SPEC Section 3)
+    if (
+        rule is None
+        and is_bug_enabled(BugFlag.BUG_STATE_SKIP)
+        and (from_status, to_status) == (OrderStatus.PAID, OrderStatus.COMPLETED)
+    ):
+        rule = TransitionRule(
+            from_status=OrderStatus.PAID,
+            to_status=OrderStatus.COMPLETED,
+            allowed_actors=STAFF_ACTORS | SYSTEM_ONLY,
+            condition="BUG_STATE_SKIP: direct jump from PAID to COMPLETED bypassing PROCESSING.",
+        )
     if rule is None:
         raise AppError(
             code="INVALID_STATE_TRANSITION",

@@ -1,6 +1,6 @@
 # Deterministic Testability Hooks Reference (`docs/TEST_HOOKS.md`)
 
-Dokumen ini adalah panduan acuan lengkap pemakaian seluruh endpoint `/test/*` NusaBill (Fase 10 / `ADR-008`, `ADR-011`, `ADR-015`) untuk menyusun otomasi pengujian API, E2E Playwright TypeScript, dan *load test* k6 secara deterministik tanpa `sleep()`.
+Dokumen ini adalah panduan acuan lengkap pemakaian seluruh endpoint `/test/*` NusaBill (Fase 10 & Fase 11 / `ADR-008`, `ADR-011`, `ADR-015`, `ADR-016`) untuk menyusun otomasi pengujian API, E2E Playwright TypeScript, *mutation-proof* bug injection, dan *load test* k6 secara deterministik tanpa `sleep()`.
 
 ---
 
@@ -13,16 +13,18 @@ Seluruh endpoint di bawah prefix `/test` dilindungi oleh dependency `require_tes
 
 ---
 
-## 2. Ringkasan Ke-6 Endpoint `/test/*`
+## 2. Ringkasan Endpoint `/test/*`
 
 | Method & Path | Fungsi Utama | Request Body | Response Sukses (`200 OK`) |
 | --- | --- | --- | --- |
-| `POST /test/reset` | Mereset jam virtual (`0`) & mode gateway (`success`), mengosongkan ke-14 tabel DB (`TRUNCATE`), lalu men-seed 3 user + 30 produk + 5 promo dasar. | *(Kosong)* | `{message, clock_offset_seconds, payment_mode, users, seeded_products, seeded_promos, evaluated_at}` |
+| `POST /test/reset` | Mereset jam virtual (`0`), mode gateway (`success`), & runtime bug overrides (kembali ke base env), mengosongkan ke-14 tabel DB (`TRUNCATE`), lalu men-seed 3 user + 30 produk + 5 promo dasar. | *(Kosong)* | `{message, clock_offset_seconds, payment_mode, users, seeded_products, seeded_promos, evaluated_at}` |
 | `POST /test/seed` | Membuat data skenario spesifik (`users` + saldo awal, `promos`, `orders` di status mana pun) secara atomik tanpa merusak invariant ledger. | `{users?: [...], promos?: [...], orders?: [...]}` | `{users: [...], promos: [...], orders: [...]}` *(lengkap dengan UUID, nomor invoice, & `refund_id`)* |
 | `POST /test/clock` | Mengatur offset absolut (`offset_seconds`) **atau** menggeser jam relatif (`advance_seconds`) dalam satuan detik. | `{"offset_seconds": int}` **ATAU** `{"advance_seconds": int}` | `{offset_seconds, current_utc}` |
 | `POST /test/run-expiry` | Menjalankan job kedaluwarsa otomatis (`PENDING_PAYMENT -> EXPIRED` untuk `expires_at <= clock.now()`, `BR-04`). | *(Kosong)* | `{expired_count, expired_order_ids, evaluated_at}` |
 | `POST /test/payment-mode` | Mengatur mode simulasi Fake Payment Gateway (`ADR-011`). | `{"mode": "success" \| "fail" \| "timeout" \| "delayed-callback"}` | `{mode}` |
 | `GET /test/invariants` | Memeriksa seluruh wallet terhadap invariant `balance >= 0` (`BR-01`) dan `balance == SUM(wallet_ledger.amount)` (`BR-09`). | — | `{ok: bool, checked_wallets: int, violations: [...]}` |
+| `GET /test/bugs` | Membaca status efektif, nilai dasar env, dan override runtime dari ke-8 flag `BUG_*` (Fase 11). | — | `{flags, active_flags, env_defaults, runtime_overrides}` |
+| `POST /test/bugs` | Mengaktifkan/menonaktifkan override runtime `BUG_*` atau mereset override kembali ke nilai dasar env (`ADR-016`). | `{"flags"?: {"BUG_*": bool}, "reset"?: bool}` | `{flags, active_flags, env_defaults, runtime_overrides}` |
 
 ---
 
@@ -247,5 +249,58 @@ Response sehat (`200 OK`):
   "ok": true,
   "checked_wallets": 2,
   "violations": []
+}
+```
+
+---
+
+### G. `GET /test/bugs` & `POST /test/bugs` — Kontrol Feature Flag Bug Injection (Fase 11)
+
+Mengelola *runtime override* untuk ke-8 feature flag bug inti (`BUG_DOUBLE_CHARGE`, `BUG_NEGATIVE_BALANCE`, `BUG_PROMO_EXPIRED_OK`, `BUG_IDOR_ORDER`, `BUG_CS_REFUND_LIMIT`, `BUG_WRONG_ROUNDING`, `BUG_SLOW_CATALOG`, `BUG_STATE_SKIP`). Detail perilaku tiap bug terdapat di [`docs/BUG_INJECTION.md`](./BUG_INJECTION.md).
+
+- Mengirim nama flag di luar daftar resmi atau nilai non-boolean (`"true"` string) ditolak dengan `422 VALIDATION_ERROR`.
+- `POST /test/reset` menghapus seluruh `runtime_overrides` dan mengembalikan state efektif ke `env_defaults` container.
+
+```bash
+# Aktifkan BUG_IDOR_ORDER secara runtime
+curl -X POST http://localhost:8000/test/bugs \
+  -H "X-Test-Secret: change-me-local-test-secret" \
+  -H "Content-Type: application/json" \
+  -d '{"flags": {"BUG_IDOR_ORDER": true}}'
+
+# Hapus seluruh runtime override (kembali ke env_defaults)
+curl -X POST http://localhost:8000/test/bugs \
+  -H "X-Test-Secret: change-me-local-test-secret" \
+  -H "Content-Type: application/json" \
+  -d '{"reset": true}'
+```
+
+Response (`200 OK`):
+```json
+{
+  "flags": {
+    "BUG_DOUBLE_CHARGE": false,
+    "BUG_NEGATIVE_BALANCE": false,
+    "BUG_PROMO_EXPIRED_OK": false,
+    "BUG_IDOR_ORDER": true,
+    "BUG_CS_REFUND_LIMIT": false,
+    "BUG_WRONG_ROUNDING": false,
+    "BUG_SLOW_CATALOG": false,
+    "BUG_STATE_SKIP": false
+  },
+  "active_flags": ["BUG_IDOR_ORDER"],
+  "env_defaults": {
+    "BUG_DOUBLE_CHARGE": false,
+    "BUG_NEGATIVE_BALANCE": false,
+    "BUG_PROMO_EXPIRED_OK": false,
+    "BUG_IDOR_ORDER": false,
+    "BUG_CS_REFUND_LIMIT": false,
+    "BUG_WRONG_ROUNDING": false,
+    "BUG_SLOW_CATALOG": false,
+    "BUG_STATE_SKIP": false
+  },
+  "runtime_overrides": {
+    "BUG_IDOR_ORDER": true
+  }
 }
 ```

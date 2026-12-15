@@ -3,8 +3,17 @@
 from datetime import datetime, timezone
 import uuid
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
 
+from app.core.bug_flags import BugFlag
 from app.core.payment_mode import FakePaymentMode
 from app.models.enums import DiscountType, OrderStatus, UserRole, UserStatus
 from app.schemas.auth import normalize_email, validate_password_policy
@@ -319,3 +328,33 @@ class TestSeedResponse(BaseModel):
     users: list[SeededUserResult]
     promos: list[SeededPromoResult]
     orders: list[SeededOrderResult]
+
+
+class TestBugsRequest(BaseModel):
+    """Payload for POST /test/bugs to toggle runtime bug injection overrides."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    flags: dict[BugFlag, StrictBool] = Field(
+        default_factory=dict,
+        description="Partial map of core BUG_* flags to enable/disable at runtime",
+    )
+    reset: StrictBool = Field(
+        default=False,
+        description="If true, clears existing runtime overrides back to base env before applying `flags`",
+    )
+
+    @model_validator(mode="after")
+    def _require_flags_or_reset(self) -> "TestBugsRequest":
+        if not self.flags and not self.reset:
+            raise ValueError("Provide a non-empty 'flags' object or set 'reset' to true.")
+        return self
+
+
+class TestBugsResponse(BaseModel):
+    """Current effective, base-env, and runtime-override states of all 8 core bug flags."""
+
+    flags: dict[str, bool]
+    active_flags: list[str]
+    env_defaults: dict[str, bool]
+    runtime_overrides: dict[str, bool]

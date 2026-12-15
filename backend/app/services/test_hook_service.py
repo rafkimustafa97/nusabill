@@ -7,6 +7,7 @@ import uuid
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
+from app.core.bug_flags import bug_flags
 from app.core.clock import clock
 from app.core.errors import AppError
 from app.core.payment_mode import payment_gateway_state
@@ -36,6 +37,8 @@ from app.schemas.test_hooks import (
     SeededOrderResult,
     SeededPromoResult,
     SeededUserResult,
+    TestBugsRequest,
+    TestBugsResponse,
     TestClockRequest,
     TestClockResponse,
     TestResetResponse,
@@ -92,6 +95,24 @@ def update_virtual_clock(payload: TestClockRequest) -> TestClockResponse:
     )
 
 
+def get_bug_flags_state() -> TestBugsResponse:
+    """Return effective, base-env, and runtime-override states of all 8 Phase 11 bug flags."""
+    effective, env_defaults, runtime_overrides = bug_flags.snapshot()
+    active = [name for name, enabled in effective.items() if enabled]
+    return TestBugsResponse(
+        flags=effective,
+        active_flags=active,
+        env_defaults=env_defaults,
+        runtime_overrides=runtime_overrides,
+    )
+
+
+def update_bug_flags_state(payload: TestBugsRequest) -> TestBugsResponse:
+    """Apply runtime bug flag overrides (or reset back to base env) and return updated snapshot."""
+    bug_flags.update_overrides(payload.flags, reset_existing=payload.reset)
+    return get_bug_flags_state()
+
+
 def reset_and_seed_baseline(db: Session) -> TestResetResponse:
     """Reset runtime state, truncate all 14 business tables cleanly, and seed baseline data.
 
@@ -100,6 +121,7 @@ def reset_and_seed_baseline(db: Session) -> TestResetResponse:
     """
     clock.reset()
     payment_gateway_state.reset()
+    bug_flags.reset_runtime_overrides()
 
     db.execute(
         text("SELECT pg_advisory_xact_lock(hashtext('nusabill:test_reset'))")

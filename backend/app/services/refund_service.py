@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.bug_flags import BugFlag, is_bug_enabled
 from app.core.clock import clock
 from app.core.errors import AppError
 from app.models.billing import AuditLog, Refund
@@ -90,6 +91,9 @@ def _refund_audit_snapshot(refund: Refund, order_status: OrderStatus) -> dict[st
 
 def _enforce_cs_refund_approval_limit(staff_user: User, refund_amount: int) -> None:
     """Enforce BR-06: CS can only approve refunds up to Rp500,000; higher requires ADMIN."""
+    # BUG_INJECTION: BUG_CS_REFUND_LIMIT — ignore Rp500,000 approval cap for CS (violates BR-06)
+    if is_bug_enabled(BugFlag.BUG_CS_REFUND_LIMIT):
+        return
     if staff_user.role == UserRole.CS and refund_amount > CS_REFUND_APPROVAL_LIMIT:
         raise AppError(
             code="REFUND_LIMIT_EXCEEDED",

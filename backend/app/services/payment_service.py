@@ -10,6 +10,7 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.bug_flags import BugFlag, is_bug_enabled
 from app.core.clock import clock
 from app.core.config import get_settings
 from app.core.errors import AppError
@@ -167,7 +168,9 @@ def execute_order_wallet_payment(
             PaymentAttempt.idempotency_key == resolved_key,
         )
     )
-    if existing_attempt is not None:
+    # BUG_INJECTION: BUG_DOUBLE_CHARGE — ignore Idempotency-Key and charge wallet again on retry (violates BR-02)
+    double_charge_bug = is_bug_enabled(BugFlag.BUG_DOUBLE_CHARGE)
+    if existing_attempt is not None and not double_charge_bug:
         if (
             existing_attempt.purpose != PaymentPurpose.ORDER
             or existing_attempt.order_id != order.id
@@ -188,6 +191,17 @@ def execute_order_wallet_payment(
             fee=existing_attempt.fee,
             wallet_balance=wallet.balance,
         )
+
+    stored_idempotency_key = (
+        f"{resolved_key[:110]}#dup-{uuid.uuid4().hex[:8]}"
+        if (double_charge_bug and existing_attempt is not None)
+        else resolved_key
+    )
+    already_paid_duplicate = (
+        double_charge_bug
+        and existing_attempt is not None
+        and order.status == OrderStatus.PAID
+    )
 
     # Also protect against cross-user / same-user key collision if current_user != order.user_id
     # (already scoped per `order.user_id` per uq_payment_attempts_user_idempotency_key).
@@ -214,7 +228,8 @@ def execute_order_wallet_payment(
         )
 
     actor = actor_from_role(current_user.role)
-    validate_order_transition(order.status, OrderStatus.PAID, actor)
+    if not already_paid_duplicate:
+        validate_order_transition(order.status, OrderStatus.PAID, actor)
 
     mode = payment_gateway_state.get_mode()
 
@@ -230,13 +245,14 @@ def execute_order_wallet_payment(
                 fee=0,
                 wallet_balance=wallet.balance,
             )
-        consume_promo_on_payment_in_tx(db, order=order, now=now)
-        apply_order_transition(order, OrderStatus.PAID, actor)
-        order.paid_at = now
-        order.updated_at = now
-        ensure_invoice_for_paid_order_in_tx(db, order=order, issued_at=now)
-        db.commit()
-        db.refresh(order)
+        if not already_paid_duplicate:
+            consume_promo_on_payment_in_tx(db, order=order, now=now)
+            apply_order_transition(order, OrderStatus.PAID, actor)
+            order.paid_at = now
+            order.updated_at = now
+            ensure_invoice_for_paid_order_in_tx(db, order=order, issued_at=now)
+            db.commit()
+            db.refresh(order)
         return OrderPayResponse(
             order=serialize_order(order),
             attempt_id=None,
@@ -273,7 +289,7 @@ def execute_order_wallet_payment(
             status=PaymentAttemptStatus.FAILED,
             expires_at=order.expires_at,
             paid_at=None,
-            idempotency_key=resolved_key,
+            idempotency_key=stored_idempotency_key,
             request_payload=canonical_req,
             response_payload={
                 "gateway_mode": mode.value,
@@ -348,7 +364,7 @@ def execute_order_wallet_payment(
             status=PaymentAttemptStatus.PENDING,
             expires_at=order.expires_at,
             paid_at=None,
-            idempotency_key=resolved_key,
+            idempotency_key=stored_idempotency_key,
             request_payload=canonical_req,
             response_payload={
                 "gateway_mode": mode.value,
@@ -392,7 +408,8 @@ def execute_order_wallet_payment(
         )
 
     # Mode SUCCESS: atomic lock order `1. Order -> 2. Promo -> 3. Wallet`
-    consume_promo_on_payment_in_tx(db, order=order, now=now)
+    if not already_paid_duplicate:
+        consume_promo_on_payment_in_tx(db, order=order, now=now)
 
     wallet, _ = debit_wallet_in_tx(
         db,
@@ -419,7 +436,7 @@ def execute_order_wallet_payment(
         status=PaymentAttemptStatus.PAID,
         expires_at=None,
         paid_at=now,
-        idempotency_key=resolved_key,
+        idempotency_key=stored_idempotency_key,
         request_payload=canonical_req,
         response_payload={
             "gateway_mode": mode.value,
@@ -453,8 +470,9 @@ def execute_order_wallet_payment(
         )
     )
 
-    apply_order_transition(order, OrderStatus.PAID, actor)
-    order.paid_at = now
+    if not already_paid_duplicate:
+        apply_order_transition(order, OrderStatus.PAID, actor)
+        order.paid_at = now
     order.updated_at = now
     ensure_invoice_for_paid_order_in_tx(db, order=order, issued_at=now)
 

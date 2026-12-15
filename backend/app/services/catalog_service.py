@@ -4,10 +4,11 @@ import math
 from typing import Any
 import uuid
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import String, case, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.bug_flags import BugFlag, is_bug_enabled
 from app.core.clock import clock
 from app.core.errors import AppError
 from app.models.billing import AuditLog
@@ -90,12 +91,22 @@ def list_products(
             details={"min_price": min_price, "max_price": max_price},
         )
 
+    slow_catalog_bug = is_bug_enabled(BugFlag.BUG_SLOW_CATALOG)
     filters = []
     if current_user.role != UserRole.ADMIN:
-        filters.append(Product.active.is_(True))
+        if slow_catalog_bug:
+            # BUG_INJECTION: BUG_SLOW_CATALOG — non-sargable predicates defeat ix_products_category_active + N+1 loop
+            filters.append((case((Product.active.is_(True), 1), else_=0) + 0) == 1)
+        else:
+            filters.append(Product.active.is_(True))
 
     if category is not None:
-        filters.append(Product.category == category)
+        if slow_catalog_bug:
+            filters.append(
+                func.concat(func.cast(Product.category, String), "") == category.value
+            )
+        else:
+            filters.append(Product.category == category)
 
     if min_price is not None:
         filters.append(Product.price >= min_price)
@@ -132,6 +143,16 @@ def list_products(
         .limit(page_size)
     )
     rows = list(db.scalars(items_stmt).all())
+
+    if slow_catalog_bug:
+        for row in rows:
+            db.execute(
+                text(
+                    "SELECT COALESCE(SUM(oi.qty), 0), pg_sleep(0.012) "
+                    "FROM order_items oi WHERE oi.product_id = :pid"
+                ),
+                {"pid": row.id},
+            ).first()
 
     return ProductListResponse(
         items=[ProductResponse.model_validate(row) for row in rows],

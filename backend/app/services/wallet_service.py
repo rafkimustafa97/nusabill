@@ -2,12 +2,14 @@
 
 from datetime import datetime, timedelta, timezone
 import math
+import time
 import uuid
 
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
+from app.core.bug_flags import BugFlag, is_bug_enabled
 from app.core.clock import clock
 from app.core.errors import AppError
 from app.models.enums import (
@@ -150,19 +152,25 @@ def debit_wallet_in_tx(
         raise ValueError("Debit ledger type must be PURCHASE or ADJUSTMENT.")
 
     ts = now or clock.now()
-    wallet = lock_user_wallet(db, user_id)
-    if wallet.balance < amount:
-        raise AppError(
-            code="INSUFFICIENT_BALANCE",
-            message="Insufficient wallet balance.",
-            status_code=409,
-            details={
-                "available_balance": wallet.balance,
-                "required_amount": amount,
-            },
-        )
-
-    wallet.balance -= amount
+    # BUG_INJECTION: BUG_NEGATIVE_BALANCE — debit without row lock or balance check (violates BR-01 & BR-09)
+    if is_bug_enabled(BugFlag.BUG_NEGATIVE_BALANCE):
+        wallet = ensure_user_wallet(db, user_id)
+        unlocked_balance = int(wallet.balance)
+        time.sleep(0.02)
+        wallet.balance = max(0, unlocked_balance - amount)
+    else:
+        wallet = lock_user_wallet(db, user_id)
+        if wallet.balance < amount:
+            raise AppError(
+                code="INSUFFICIENT_BALANCE",
+                message="Insufficient wallet balance.",
+                status_code=409,
+                details={
+                    "available_balance": wallet.balance,
+                    "required_amount": amount,
+                },
+            )
+        wallet.balance -= amount
     wallet.updated_at = ts
 
     entry = WalletLedger(
