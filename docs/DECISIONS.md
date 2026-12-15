@@ -218,3 +218,22 @@ Dokumen ini adalah sumber kebenaran pendamping [`docs/SPEC.md`](./SPEC.md) yang 
   2. Mengukuhkan penyelarasan redaksi `docs/SPEC.md` Bagian 2 baris 17 (*"approve refund sampai Rp500.000, serta reject refund"*) agar konsisten dengan `SPEC.md` Bagian 1 baris 11, `BR-06`, dan `ADR-012`.
   3. Menyelaraskan dokumentasi teknis pada `ADR-008` (`ensure_user_wallet()`) serta `ADR-011` (key `"method": "WALLET"` pada fingerprint idempotency, `response_payload={"gateway_mode": "timeout", "retriable": true}`, dan batasan scope Tahap A vs Tahap C `Fase 7B–7G`).
 - **Dampak:** `docs/SPEC.md`, `docs/DECISIONS.md` (`ADR-001`..`ADR-014`), dan implementasi Fase 0–9 memiliki ketertelusuran 1-ke-1 tanpa mengubah perilaku runtime aplikasi yang sudah teruji.
+
+---
+
+## ADR-015: Kontrak Determinisme Endpoint `/test/*` (`TRUNCATE` Append-Only Aman, Invariant-Preserving Seed, & Operasi Jam Virtual Eksklusif — Fase 10)
+- **Tanggal:** 2026-12-15
+- **Status:** Disetujui
+- **Konteks:** Fase 10 melengkapi seluruh 6 endpoint `/test/*` untuk pengujian otomatis deterministik (Playwright, API test, k6). Dibutuhkan kepastian perilaku terkait: (1) cara mengosongkan tabel ber-trigger *append-only* (`wallet_ledger`, `payment_events`, `audit_logs`) tanpa merusak trigger, (2) kredensial & saldo awal user baseline pada `/test/reset`, (3) integritas invariant finansial (`BR-01`, `BR-09`) pada data buatan `/test/seed`, dan (4) pemisahan semantik "geser" vs "atur" waktu pada `/test/clock`.
+- **Keputusan:**
+  1. **`POST /test/reset` (Reset Runtime + `TRUNCATE` Atomik + Baseline 3 User, 30 Produk, 5 Promo):**
+     - Mereset state in-memory terlebih dahulu (`clock.reset()` ke offset `0` dan `payment_gateway_state.reset()` ke `success`) sebelum seeding waktu promo.
+     - Mengosongkan ke-14 tabel bisnis menggunakan PostgreSQL `TRUNCATE TABLE ... RESTART IDENTITY CASCADE` di bawah `pg_advisory_xact_lock(hashtext('nusabill:test_reset'))` (tidak menyentuh `alembic_version` dan tidak mematikan trigger `BEFORE UPDATE OR DELETE ... FOR EACH ROW`).
+     - Men-seed 3 akun dasar (`admin@nusabill.test`, `cs@nusabill.test`, `customer@nusabill.test`, password `Password123`, di mana `customer@nusabill.test` memiliki `Wallet(balance=0)` murni tanpa baris ledger/attempt), 30 produk katalog, dan 5 promo kondisi standar.
+  2. **`POST /test/seed` (*Invariant-Preserving Custom Scenario Seeder*):**
+     - Menerima blok `users`, `promos`, dan `orders` dalam satu transaksi DB atomik dengan dukungan referensi silang via `key`, `email`, atau `sku`.
+     - Seluruh `initial_balance > 0` pada `CUSTOMER` dibuat lengkap dengan pasangan `PaymentAttempt(TOPUP, PAID)` + `WalletLedger(TOPUP)`.
+     - Seluruh order berstatus `PAID` maupun pasca-bayar (`PROCESSING`, `COMPLETED`, `REFUND_REQUESTED`, `REFUNDED`, `REFUND_REJECTED`) dibuat lengkap dengan funding/debit ledger historis, `PaymentAttempt(PAID)` (bila `total > 0`), nomor urut `Invoice` (`NB-YYYYMM-XXXXXX`), dan baris `Refund` yang mematuhi `BR-23` (`decided_by != requested_by`), sehingga `GET /test/invariants` tetap hijau (`ok = true`).
+  3. **`POST /test/clock` (Operasi Jam Virtual Eksklusif):**
+     - Menerima **tepat salah satu** dari `offset_seconds` (mengatur offset absolut terhadap UTC nyata; `0` untuk reset) **atau** `advance_seconds` (menggeser offset saat ini secara relatif/kumulatif); mengirim keduanya sekaligus atau keduanya kosong ditolak `422 VALIDATION_ERROR`.
+- **Dampak:** Suite otomasi QA dapat mereset state penuh dalam puluhan milidetik, melompat langsung ke skenario status order/refund mana pun dalam 1 panggilan HTTP tanpa melanggar `BR-09`, dan menguji waktu kedaluwarsa 15 menit maupun jendela refund 7 hari secara deterministik tanpa `sleep()`.

@@ -7,8 +7,90 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.clock import clock
+from app.core.security import hash_password
 from app.models.catalog import Product, Promo
-from app.models.enums import DiscountType, ProductCategory
+from app.models.enums import DiscountType, ProductCategory, UserRole, UserStatus
+from app.models.user import User
+from app.models.wallet import Wallet
+
+BASELINE_DEFAULT_PASSWORD = "Password123"
+_CACHED_BASELINE_PASSWORD_HASH: str | None = None
+
+
+def get_baseline_password_hash() -> str:
+    """Compute Argon2id hash for baseline test users once per process for fast /test/reset."""
+    global _CACHED_BASELINE_PASSWORD_HASH
+    if _CACHED_BASELINE_PASSWORD_HASH is None:
+        _CACHED_BASELINE_PASSWORD_HASH = hash_password(BASELINE_DEFAULT_PASSWORD)
+    return _CACHED_BASELINE_PASSWORD_HASH
+
+
+BASELINE_USERS: tuple[tuple[str, str, UserRole], ...] = (
+    ("admin@nusabill.test", "Admin NusaBill", UserRole.ADMIN),
+    ("cs@nusabill.test", "CS NusaBill", UserRole.CS),
+    ("customer@nusabill.test", "Customer NusaBill", UserRole.CUSTOMER),
+)
+
+
+def seed_baseline_users(db: Session) -> dict[str, User]:
+    """Idempotently upsert the 3 baseline test accounts (`admin`, `cs`, `customer`).
+
+    `customer@nusabill.test` receives a clean zero-balance `Wallet` with zero ledger rows.
+    """
+    now = clock.now()
+    pwd_hash = get_baseline_password_hash()
+    emails = [item[0] for item in BASELINE_USERS]
+    existing_by_email = {
+        u.email.lower(): u
+        for u in db.scalars(select(User).where(User.email.in_(emails))).all()
+    }
+
+    users_by_role: dict[str, User] = {}
+    for email, full_name, role in BASELINE_USERS:
+        user = existing_by_email.get(email)
+        if user is None:
+            user = User(
+                email=email,
+                password_hash=pwd_hash,
+                full_name=full_name,
+                role=role,
+                status=UserStatus.ACTIVE,
+                failed_login_count=0,
+                locked_until=None,
+                created_at=now,
+                updated_at=now,
+            )
+            db.add(user)
+            db.flush()
+        else:
+            user.password_hash = pwd_hash
+            user.full_name = full_name
+            user.role = role
+            user.status = UserStatus.ACTIVE
+            user.failed_login_count = 0
+            user.locked_until = None
+            user.updated_at = now
+            db.flush()
+
+        if role == UserRole.CUSTOMER:
+            has_wallet = db.scalar(select(Wallet).where(Wallet.user_id == user.id))
+            if has_wallet is None:
+                db.add(
+                    Wallet(
+                        user_id=user.id,
+                        balance=0,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+                db.flush()
+
+        users_by_role[role.value.lower()] = user
+
+    db.commit()
+    for user in users_by_role.values():
+        db.refresh(user)
+    return users_by_role
 
 
 class SeedProductItem(TypedDict):
