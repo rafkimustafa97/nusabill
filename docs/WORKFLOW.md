@@ -56,10 +56,10 @@ Sebelum menulis atau mengubah satu baris pun kode aplikasi pada fase baru:
 
 Sebelum menyerahkan hasil fase untuk direview dan sebelum menjalankan `git commit` / `git push`:
 
-- [ ] **1. Full Test Suite:** Seluruh test suite dijalankan dan hasil lulus/gagal dilaporkan apa adanya.
+- [ ] **1. Full Test Suite:** Seluruh test suite dijalankan dan hasil lulus/gagal dilaporkan apa adanya (untuk fitur UI/auth multi-role, wajib mencakup verifikasi pergantian role berurutan `Role A -> Logout -> Role B` tanpa polusi state/URL redirect `?next=` sesuai `LSN-005`).
 - [ ] **2. Penjelasan Gaya QA Engineer:** Jelaskan alur data, transaksi/penguncian DB yang terjadi, alasan desain, dan *edge case* yang ditangani.
 - [ ] **3. Evaluasi Kritis Akhir per Poin Fase:** Sertakan evaluasi kritis dan saran pengujian/risiko untuk **setiap poin** pada fase yang baru diselesaikan.
-- [ ] **4. Pemeriksaan Penangkapan Aturan:** Periksa apakah selama pengerjaan terjadi koreksi pemilik proyek, temuan ambiguitas/konflik dokumen, bug/kegagalan pemahaman, keputusan teknis baru, atau nyaris melanggar aturan. Jika ya, jalankan **Protokol Penangkapan Aturan** (Bagian 7).
+- [ ] **4. Pencatatan Track Record Temuan & Perbaikan (`docs/LESSONS.md`):** Pastikan setiap bug, kendala build/lingkungan, koreksi pemilik proyek, temuan ambiguitas/konflik dokumen, keputusan teknis baru, atau hampir-pelanggaran yang muncul selama fase tersebut telah dicatat lengkap (**temuan + akar masalah + perbaikan yang diterapkan & bukti verifikasi + pencegahan**) sesuai Bagian 7.
 - [ ] **5. Izin Commit & Push Eksplisit:** Jangan pernah menjalankan `git commit`, `git push`, `git push --force`, atau mengubah remote tanpa izin eksplisit pemilik proyek setelah review.
 - [ ] **6. Pemindaian Secret Wajib Sebelum Push Publik:**
   - Pastikan `.env` dan file catatan pribadi masuk `.gitignore` dan **tidak** ter-*stage* (`git status -s` & `git diff --cached --name-only`).
@@ -79,7 +79,7 @@ Setiap akhir tugas/fase wajib menggunakan struktur laporan berikut:
 2. **Test yang Dijalankan & Hasil Nyata:** Perintah yang dieksekusi, jumlah test lulus/gagal, dan durasi aktual.
 3. **Keputusan Baru:** Daftar keputusan/ADR yang disepakati pada tugas ini (atau "tidak ada").
 4. **Hal yang Belum Dikerjakan:** Daftar item di luar scope atau langkah yang sengaja ditunda (atau "tidak ada").
-5. **Penyimpangan yang Ditemukan:** Selisih antara dokumen/kode/test yang ditemukan selama pengerjaan beserta file & barisnya (atau "tidak ada berdasarkan pemeriksaan <metode>").
+5. **Temuan, Penyimpangan, & Perbaikan Selama Pengerjaan:** Daftar bug/kendala/selisih dokumen yang ditemukan selama implementasi atau smoke test beserta perbaikan yang diterapkan, file & barisnya, serta nomor `LSN-XXX` (atau "tidak ada berdasarkan pemeriksaan <metode>").
 6. **Evaluasi Kritis & Saran Terbaik per Poin:** Analisis best-practice, edge case, integritas data, keamanan, dan testability untuk tiap poin tugas.
 7. **Aturan Baru yang Ditangkap:** Ringkasan entri baru untuk `SPEC.md` / `DECISIONS.md` / `AGENTS.md` / `LESSONS.md` (atau "tidak ada").
 ```
@@ -103,15 +103,17 @@ Setiap keputusan arsitektur, skema, atau perubahan spesifikasi bisnis yang telah
 
 ---
 
-## 7. Format Standar Entri `docs/LESSONS.md`
+## 7. Format Standar Entri Track Record & Pembelajaran (`docs/LESSONS.md`)
 
-Setiap aturan cara kerja baru yang ditangkap dari koreksi pemilik proyek, bug pemahaman, konflik dokumen, atau pelanggaran/hampir-pelanggaran dicatat di `docs/LESSONS.md`:
+Setiap temuan bug, kendala build/integrasi, koreksi pemilik proyek, konflik/celah dokumen, atau aturan cara kerja baru wajib dicatat di `docs/LESSONS.md` (dan diringkas pada tabel indeks di bagian atas `docs/LESSONS.md`) agar jejak rekayasa (*engineering track record*) proyek selalu transparan dan dapat diaudit:
 
 ```markdown
-## LSN-XXX: <Judul Singkat Kejadian>
+## LSN-XXX: <Judul Singkat Temuan & Solusi>
 - **Tanggal:** YYYY-MM-DD
-- **Kejadian:** <Apa yang terjadi secara faktual>
-- **Akar Masalah:** <Mengapa kesalahan, asumsi, atau hampir-pelanggaran tersebut terjadi>
-- **Aturan Baru:** <Aturan kerja konkret yang ditambahkan/ditegaskan di AGENTS.md atau WORKFLOW.md>
-- **Cara Mencegah:** <Langkah verifikasi/checklist praktis agar kejadian tidak terulang di fase berikutnya>
+- **Fase / Konteks:** <Fase atau tahap pengujian tempat temuan muncul>
+- **Temuan (Kejadian):** <Gejala, bug, selisih, atau masalah faktual yang ditemukan>
+- **Akar Masalah:** <Mengapa bug, kendala teknis, atau kesalahan proses tersebut terjadi>
+- **Perbaikan yang Diterapkan & Bukti Verifikasi:** <Perubahan konkret pada file/kode/dokumen beserta hasil perintah test/build/smoke yang membuktikan perbaikan tuntas>
+- **Aturan Baru:** <Aturan kerja/teknis konkret yang ditambahkan atau ditegaskan>
+- **Cara Mencegah:** <Langkah checklist atau test regresi praktis agar masalah tidak terulang di fase berikutnya>
 ```

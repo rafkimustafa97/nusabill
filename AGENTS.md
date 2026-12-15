@@ -33,12 +33,12 @@ Jika dua sumber bertentangan, ikuti yang lebih tinggi, hentikan pekerjaan, dan l
 10. Jangan melemahkan, menghapus, atau me-skip test agar hasil hijau. Jika test salah, jelaskan dulu dan minta persetujuan.
 11. Jangan commit, push, force-push, atau mengubah remote tanpa izin eksplisit. Sebelum push ke repositori publik: pindai secret (`.env`, kunci, token, `TEST_SECRET` asli, kredensial), pastikan hanya `.env.example` yang ter-commit, dan tampilkan hasil pemeriksaannya.
 12. Jangan menjalankan perintah destruktif (drop database, hapus volume, hapus file di luar proyek, `git reset --hard`) tanpa izin eksplisit.
-13. Di akhir tiap tugas, buat laporan: apa yang diubah, test yang dijalankan beserta hasilnya, keputusan baru, hal yang belum dikerjakan, penyimpangan yang ditemukan, dan bagian `"Aturan baru yang ditangkap"` (atau `"tidak ada"`).
+13. Di akhir tiap tugas, buat laporan: apa yang diubah, test yang dijalankan beserta hasilnya, keputusan baru, hal yang belum dikerjakan, temuan & perbaikan selama pengerjaan (atau penyimpangan yang ditemukan), dan bagian `"Aturan baru yang ditangkap"` (atau `"tidak ada"`).
 
-## Protokol Penangkapan Aturan (`docs/LESSONS.md`)
-Wajib menangkap aturan sebelum melanjutkan setiap kali: (a) pemilik proyek mengoreksi/menolak hasil kerja, (b) ditemukan ambiguitas, celah, atau pertentangan antar dokumen, (c) test gagal karena salah paham aturan atau ditemukan bug, (d) keputusan teknis baru diambil, atau (e) hampir atau sudah melanggar aturan kerja.
-Cara menangkapnya (usulkan dulu, jangan langsung mengubah dokumen terkunci):
+## Protokol Penangkapan Aturan & Track Record Temuan (`docs/LESSONS.md`)
+Wajib mencatat track record & menangkap aturan sebelum melanjutkan setiap kali: (a) pemilik proyek mengoreksi/menolak hasil kerja, (b) ditemukan ambiguitas, celah, atau pertentangan antar dokumen, (c) test gagal atau ditemukan bug/masalah teknis selama pengembangan, build, atau smoke test, (d) keputusan teknis baru diambil, atau (e) hampir atau sudah melanggar aturan kerja.
+Cara menangkapnya (usulkan dulu bila menyentuh dokumen terkunci):
 1. Aturan bisnis baru atau perubahan: usulkan baris `docs/SPEC.md` dan ADR baru, lalu minta persetujuan.
 2. Keputusan teknis atau skema: catat sebagai ADR di `docs/DECISIONS.md` (nomor berikutnya, tanggal, konteks, keputusan, dampak).
-3. Aturan cara kerja agent: tambahkan ke `AGENTS.md` (atau `docs/WORKFLOW.md` bila panjang) dan ke `docs/LESSONS.md` dengan format: tanggal, kejadian, akar masalah, aturan baru, cara mencegah.
-4. Bila kejadiannya bug, tambahkan test regresi.
+3. Track record temuan, perbaikan, & aturan kerja: tambahkan ke `docs/LESSONS.md` (serta `AGENTS.md` atau `docs/WORKFLOW.md` bila menambah aturan kerja baru) dengan format wajib: **tanggal, fase/konteks, temuan (kejadian), akar masalah, perbaikan yang diterapkan & bukti verifikasi, aturan baru, dan cara mencegah**.
+4. Bila kejadiannya bug perilaku/kode, wajib tambahkan test regresi.

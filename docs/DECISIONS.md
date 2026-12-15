@@ -256,3 +256,22 @@ Dokumen ini adalah sumber kebenaran pendamping [`docs/SPEC.md`](./SPEC.md) yang 
   3. **Kalibrasi Deterministik `BUG_SLOW_CATALOG`:**
      - `list_products` membungkus predikat `active` dan `category` ke ekspresi *non-sargable* (mematikan index `ix_products_category_active`) serta mengeksekusi loop N+1 query per baris halaman aktif disertai `pg_sleep(0.012)` (~`240–300ms` pada `page_size=20`) agar deterministik menembus threshold `p(95)` k6 tanpa memicu request timeout.
 - **Dampak:** Seluruh 8 bug flag inti aktif tepat di satu titik berpenanda `# BUG_INJECTION`, skema 14 tabel PostgreSQL tetap murni 100% saat flag `OFF`, dan dokumen serah-terima bug tersedia di `docs/BUG_INJECTION.md`.
+
+---
+
+## ADR-017: Arsitektur Frontend Next.js BFF `httpOnly` Cookie, Matriks RBAC Halaman `403` Eksplisit, & Standar Testability UI (Fase 12)
+- **Tanggal:** 2026-12-15
+- **Status:** Disetujui
+- **Konteks:** Fase 12 membangun antarmuka Next.js (App Router, TypeScript, Tailwind) untuk 3 role (`CUSTOMER`, `CS`, `ADMIN`) yang harus mudah diuji dengan Playwright TypeScript (`storageState`, locator `data-testid`, responsif `375px`, bebas animasi pengganggu). Dibutuhkan keputusan tegas mengenai: (1) mekanisme penyimpanan token (`httpOnly` cookie vs memori JS) agar aman dari XSS sekaligus tidak memicu *Refresh Token Reuse Detection* (`ADR-006`) saat Playwright memakai ulang `.auth/<role>.json`, (2) pemisahan perilaku akses anonim (`401`) vs role tidak berhak (`403`), serta (3) akses menu operasional CS oleh `ADMIN`.
+- **Keputusan:**
+  1. **Penyimpanan Token di Cookie `httpOnly` melalui Next.js BFF (`/api/session/*` & `/api/backend/[...path]`):**
+     - Pasangan `access_token` dan `refresh_token` disimpan di cookie `httpOnly; SameSite=Lax; Path=/` (`nusabill_access_token` & `nusabill_refresh_token`) oleh Route Handler Next.js, tidak pernah diekspos ke `localStorage`.
+     - Proxy `/api/backend/[...path]` meneruskan request ke FastAPI (`INTERNAL_API_URL` di Docker / `NEXT_PUBLIC_API_URL` di cloud), meneruskan header `Idempotency-Key` dan `X-Request-Id`, mendukung respons JSON maupun HTML (`GET /orders/{id}/invoice`), serta otomatis melakukan rotasi `/auth/refresh` tepat satu kali hanya ketika access token kedaluwarsa (`401`).
+  2. **Matriks Navigasi RBAC, Resolusi Aman `?next=`, & Halaman `403` Eksplisit di Tempat:**
+     - Pengguna anonim yang membuka halaman terproteksi secara langsung diarahkan ke `/login?next=<path>`, sedangkan klik tombol `Logout` selalu mengarahkan bersih ke `/login` tanpa membawa `?next=` dari sesi role sebelumnya.
+     - Saat login berhasil, parameter `?next=<path>` divalidasi terhadap matriks hak role baru (`resolvePostLoginTarget`): hanya diikuti bila diizinkan untuk role tersebut, dan otomatis jatuh ke beranda default role (`/catalog`, `/cs/customers`, atau `/admin/products`) bila tidak sesuai role.
+     - Pengguna yang **sudah login** dan membuka URL di luar hak role-nya secara langsung **tidak di-redirect**; `RoleGuard` merender komponen `ForbiddenView` (`data-testid="forbidden-page-view"`, kode `FORBIDDEN`) langsung pada URL tersebut.
+     - Selaras `docs/SPEC.md` Bagian 2 (*"ADMIN: semua hak CS tanpa batas nominal refund"*), role `ADMIN` memiliki akses ke ke-4 halaman `/admin/*` sekaligus halaman operasional `/cs/*` dan detail `/orders/[id]` (namun tetap ditolak `403` pada halaman khusus `CUSTOMER` seperti `/wallet`, `/catalog`, `/orders`, `/refunds`).
+  3. **Disiplin Testability UI (`375px`, Anti-Animasi, & Transparansi Error):**
+     - Seluruh animasi/transisi CSS dinonaktifkan secara global (`globals.css` + `@media (prefers-reduced-motion: reduce)`), navbar menampilkan item role tanpa tersembunyi di lebar `375px`, setiap error API menampilkan `code` dan `message` di elemen `data-testid` terpisah, dan katalog lengkap selector didokumentasikan di `docs/UI_TESTIDS.md` serta `docs/UI_FLOWS.md`.
+- **Dampak:** Frontend siap diuji manual maupun otomatis oleh Playwright TypeScript untuk ke-3 role tanpa perubahan dependensi `package.json` dan tanpa mengubah kontrak backend.

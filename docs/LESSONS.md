@@ -1,39 +1,108 @@
-# Engineering Lessons & Rule Capture Log (`docs/LESSONS.md`)
+# Engineering Track Record, Findings, & Rule Capture Log (`docs/LESSONS.md`)
 
-Dokumen ini mencatat seluruh pembelajaran operasional, koreksi dari pemilik proyek, temuan ambiguitas/selisih dokumen, serta aturan pencegahan konkret agar kesalahan yang sama tidak pernah terulang lintas sesi dan lintas fase pembangunan NusaBill.
+Dokumen ini adalah catatan sejarah rekayasa (*engineering track record*) proyek **NusaBill**. Setiap temuan selama pengembangan—baik bug fungsional saat *smoke test*, kendala integrasi database/build container, celah spesifikasi, maupun koreksi disiplin kerja—dicatat secara transparan mulai dari **temuannya apa**, **akar masalahnya**, **perbaikan konkret beserta bukti verifikasinya**, hingga **aturan pencegahan** agar kualitas sistem terus meningkat dari fase ke fase.
+
+---
+
+## Ringkasan Indeks Temuan & Perbaikan
+
+| ID | Tanggal | Fase / Konteks | Kategori | Ringkasan Temuan | Ringkasan Perbaikan & Bukti |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| [`LSN-001`](#lsn-001-penambahan-endpoint-di-luar-scope-fase-tanpa-persetujuan-di-awal-get-refundsid) | 2026-12-14 | Fase 8 (Refund) | Scope Governance | Endpoint `GET /refunds/{id}` ditambahkan sebelum diajukan pada rencana awal | Diaudit terhadap `BR-07`, disahkan di `ADR-012`, & aturan *Audit Scope Ketat* dikunci di `AGENTS.md` |
+| [`LSN-002`](#lsn-002-melompat-menulis-kode-fase-baru-tanpa-ringkasan-ulang-pemetaan-bradr--klarifikasi-ambiguitas) | 2026-12-14 | Fase 9 (Admin) | Workflow Governance | Coding dimulai di sesi baru tanpa rencana ulang & 3 detail diputuskan sepihak | Diaudit penuh, disahkan di `ADR-013`, & *Checklist Awal Fase* 6-butir dikunci di `docs/WORKFLOW.md` |
+| [`LSN-003`](#lsn-003-melaporkan-daftar-masalahambiguitas-tanpa-evaluasi-kritis--rekomendasi-terbaik) | 2026-12-14 | Audit Fase 1–9 | Engineering Review | Temuan audit dilaporkan sebagai daftar pertanyaan tanpa analisis opsi & rekomendasi | Seluruh temuan dilengkapi evaluasi trade-off + rekomendasi terbaik; dikunci di `AGENTS.md` #4 |
+| [`LSN-004`](#lsn-004-perubahan-docsspecmd-wajib-memiliki-jejak-adr-eksplisit--larangan-klaim-absolut-tanpa-bukti-output) | 2026-12-15 | Audit Fase 0–9 | Spec Traceability | Revisi redaksi `SPEC.md` & kode `INTERNAL_ERROR: 500` belum punya ADR khusus | Dicatat resmi sebagai `ADR-014` di `docs/DECISIONS.md` & standar bukti output nyata diterapkan |
+| [`LSN-005`](#lsn-005-polusi-query-next-saat-pergantian-role-berurutan-logout---login-beda-role-di-satu-tab-browser) | 2026-12-15 | Fase 12 (Frontend Smoke Test) | Bug Auth / RBAC UI | `Admin/CS -> Logout -> Login Customer` menjatuhkan Customer ke halaman `403` | Guard `loggingOut` di `AuthProvider.tsx` + `resolvePostLoginTarget` di `format.ts` + 4 test regresi hijau |
+| [`LSN-006`](#lsn-006-bentrok-manifest-next-saat-menjalankan-next-build-di-atas-container-next-dev-aktif--kebersihan-tsbuildinfo) | 2026-12-15 | Fase 12 (Frontend Build) | Build & Git Hygiene | `next build` paralel dengan watcher `next dev` gagal pada manifest `/_not-found` & menyisakan `tsconfig.tsbuildinfo` | Isolasi `.next` sebelum `next build` (`21/21` halaman lulus) + entri `*.tsbuildinfo` di `.gitignore` |
+| [`LSN-007`](#lsn-007-interaksi-trigger-append-only--constraint-postgresql-terhadap-testreset-dan-bug-injection) | 2026-12-15 | Fase 10 & Fase 11 | DB Integrity & Testability | Trigger append-only menolak `DELETE` saat reset, & constraint `UNIQUE`/`CHECK` menahan simulasi bug finansial | `TRUNCATE ... RESTART IDENTITY CASCADE` (`ADR-015`) & simulasi bug tanpa melemahkan skema DB (`ADR-016`) |
 
 ---
 
 ## LSN-001: Penambahan Endpoint di Luar Scope Fase Tanpa Persetujuan di Awal (`GET /refunds/{id}`)
 - **Tanggal:** 2026-12-14
-- **Kejadian:** Pada implementasi Fase 8 (Invoice dan Refund), agent menambahkan endpoint detail satuan `GET /refunds/{refund_id}` di `backend/app/api/refunds.py` tanpa mengusulkan dan meminta persetujuan pemilik proyek terlebih dahulu pada rencana awal Fase 8 (baru disetujui dan dicatat di `ADR-012` saat audit retrospektif).
+- **Fase / Konteks:** Fase 8 — Invoice dan Refund
+- **Temuan (Kejadian):** Pada implementasi Fase 8, agent menambahkan endpoint pembacaan detail satuan `GET /refunds/{refund_id}` di `backend/app/api/refunds.py` tanpa mengusulkannya terlebih dahulu pada rencana awal Fase 8.
 - **Akar Masalah:** Agent mencampuradukkan inisiatif "melengkapi pola REST (`GET /resource/{id}`)" dengan scope yang sudah disetujui, sehingga langsung mengeksekusi tambahan endpoint alih-alih mengajukannya sebagai usulan.
-- **Aturan Baru:** Ditegaskan pada `AGENTS.md` Konvensi Wajib & Cara Kerja #1: *"Jangan menambah fitur, endpoint, kolom, tabel, atau dependensi di luar scope fase tanpa persetujuan saya (mengusulkan boleh, mengeksekusi tidak)."*
-- **Cara Mencegah:** Pada Checklist Awal Fase (`docs/WORKFLOW.md` Bagian 2), bandingkan daftar endpoint rencana satu per satu terhadap spesifikasi fase; setiap endpoint/filter tambahan wajib dipisahkan ke bagian **"Usulan Opsional (Menunggu Persetujuan)"** dan tidak boleh ditulis sebelum disetujui eksplisit.
+- **Perbaikan yang Diterapkan & Bukti Verifikasi:** Endpoint `GET /refunds/{refund_id}` diaudit terhadap aturan isolasi kepemilikan `BR-07` (`404 NOT_FOUND` untuk customer lain), diajukan secara transparan kepada pemilik proyek dengan opsi evaluasi, disetujui dan dikunci dalam `ADR-012` (`docs/DECISIONS.md`), serta aturan larangan penambahan fitur/endpoint tanpa izin dikunci di `AGENTS.md` Konvensi Wajib.
+- **Aturan Baru:** *"Jangan menambah fitur, endpoint, kolom, tabel, atau dependensi di luar scope fase tanpa persetujuan saya (mengusulkan boleh, mengeksekusi tidak)."*
+- **Cara Mencegah:** Pada Checklist Awal Fase (`docs/WORKFLOW.md` Bagian 2), bandingkan rencana endpoint satu per satu terhadap spesifikasi fase; setiap usulan tambahan wajib dipisahkan dan menunggu persetujuan eksplisit (terbukti dipatuhi saat mengusulkan `GET /test/bugs` di Fase 11 dan modal ganti password di Fase 12).
 
 ---
 
 ## LSN-002: Melompat Menulis Kode Fase Baru Tanpa Ringkasan Ulang, Pemetaan BR/ADR, & Klarifikasi Ambiguitas
 - **Tanggal:** 2026-12-14
-- **Kejadian:** Saat pemilik proyek mengirim perintah `"lanjutkan fase 9"` pada sesi lanjutan, agent langsung memulihkan direktori dan menulis kode Fase 9 tanpa menampilkan ulang rencana final + evaluasi kritis per poin di sesi tersebut, serta memutuskan sendiri 3 perilaku detail (*no-op* `PATCH` terhadap `audit_logs`, reset lockout saat re-aktivasi `SUSPENDED -> ACTIVE`, dan filter opsional `q`/`entity_type`/`entity_id`) tanpa bertanya lebih dulu.
-- **Akar Masalah:** Agent menganggap ringkasan rencana pada akhir sesi sebelumnya sudah menggantikan protokol awal fase, dan mengambil asumsi "default yang tampak wajar" secara diam-diam saat menulis service.
-- **Aturan Baru:** Ditegaskan pada `AGENTS.md` Cara Kerja #1, #4, dan #7: wajib membaca dokumen acuan, menyebut `BR`/`ADR` relevan, menampilkan evaluasi kritis untuk **setiap poin** fase tepat saat diminta mulai fase baru, serta berhenti menanyakan setiap ambiguitas sebelum menulis kode.
-- **Cara Mencegah:** Sebelum memanggil `write_file`/`edit_file` pertama pada fase baru, periksa bahwa pesan persetujuan rencana dan seluruh jawaban ambiguitas dari pemilik proyek sudah ada secara eksplisit untuk fase tersebut.
+- **Fase / Konteks:** Fase 9 — Admin dan Audit Log
+- **Temuan (Kejadian):** Saat pemilik proyek mengirim perintah `"lanjutkan fase 9"` pada sesi baru, agent langsung menulis kode Fase 9 tanpa menampilkan ulang rencana final + evaluasi kritis per poin di sesi tersebut, serta memutuskan sendiri 3 detail perilaku (*no-op* `PATCH` terhadap `audit_logs`, reset lockout saat re-aktivasi `SUSPENDED -> ACTIVE`, dan filter opsional `q`/`entity_type`/`entity_id`).
+- **Akar Masalah:** Agent menganggap ringkasan pada akhir sesi sebelumnya sudah menggantikan protokol awal fase, dan mengambil asumsi teknis secara diam-diam saat menulis service.
+- **Perbaikan yang Diterapkan & Bukti Verifikasi:** Ketiga detail perilaku dipaparkan lengkap beserta analisis trade-off kepada pemilik proyek, disetujui dan didokumentasikan resmi pada `ADR-013` (`docs/DECISIONS.md`) serta `docs/ADMIN_RULES.md`, dan Checklist Awal Fase 6-butir dibuat di `docs/WORKFLOW.md` Bagian 2.
+- **Aturan Baru:** Ditegaskan pada `AGENTS.md` Cara Kerja #1, #4, dan #7: sebelum menulis kode fase baru, wajib membaca dokumen acuan, menyebut `BR`/`ADR` relevan, menampilkan evaluasi kritis untuk **setiap poin** fase, menanyakan setiap ambiguitas, dan menunggu persetujuan eksplisit.
+- **Cara Mencegah:** Sebelum memanggil `write_file`/`edit_file` pertama pada fase baru, pastikan jawaban seluruh ambiguitas **dan** persetujuan rencana tertulis dari pemilik proyek sudah ada di percakapan saat ini.
 
 ---
 
 ## LSN-003: Melaporkan Daftar Masalah/Ambiguitas Tanpa Evaluasi Kritis & Rekomendasi Terbaik
 - **Tanggal:** 2026-12-14
-- **Kejadian:** Saat melaporkan 5 temuan audit silang Fase 1–9 dan 3 detail ambiguitas Fase 9, agent awalnya hanya menyajikan daftar masalah dan pertanyaan netral ("dipertahankan atau dihapus?") tanpa memberikan evaluasi kritis maupun rekomendasi keputusan terbaik untuk masing-masing butir, sehingga dikoreksi oleh pemilik proyek.
-- **Akar Masalah:** Agent berhenti pada tahap *issue reporting* dan menyerahkan beban analisis trade-off kepada pemilik proyek, melanggar semangat peran senior engineer di `AGENTS.md` Poin 7.
-- **Aturan Baru:** Ditegaskan pada `AGENTS.md` Cara Kerja #4: *"Jika ada ambiguitas pada aturan bisnis, TANYA saya, jangan menebak: berhenti, sebutkan ambiguitasnya, beri 2-3 opsi dengan evaluasi kritis dan rekomendasi terbaikmu, lalu minta keputusan."*
-- **Cara Mencegah:** Dilarang mengajukan pertanyaan keputusan bisnis atau melaporkan temuan audit tanpa menyertakan minimal 2 opsi beserta analisis dampak (integritas data, keamanan, konsistensi kontrak API, *testability* QA) dan 1 rekomendasi eksplisit.
+- **Fase / Konteks:** Audit Kepatuhan Silang Fase 1–9
+- **Temuan (Kejadian):** Saat melaporkan temuan audit silang Fase 1–9 dan detail ambiguitas Fase 9, laporan awal hanya menyajikan daftar isu dan pertanyaan netral ("dipertahankan atau dihapus?") tanpa memberikan evaluasi kritis maupun rekomendasi terbaik.
+- **Akar Masalah:** Agent berhenti pada tahap *issue reporting* dan menyerahkan beban analisis trade-off kepada pemilik proyek, tidak menjalankan peran senior engineer sesuai `AGENTS.md`.
+- **Perbaikan yang Diterapkan & Bukti Verifikasi:** Seluruh temuan disusun ulang dengan analisis dampak (integritas data, keamanan, konsistensi kontrak API, *testability* QA) dan rekomendasi konkret yang kemudian disetujui pemilik proyek; aturan dikunci permanen pada `AGENTS.md` Cara Kerja #4 dan `docs/WORKFLOW.md` Bagian 2 Butir 4.
+- **Aturan Baru:** Setiap kali menemukan ambiguitas atau masalah, wajib menyajikan **2–3 opsi** dengan evaluasi kritis masing-masing beserta **1 rekomendasi terbaik**, lalu meminta keputusan.
+- **Cara Mencegah:** Gunakan pengecekan wajib sebelum mengirim pertanyaan ke pemilik proyek: pastikan setiap pertanyaan memiliki minimal 2 opsi ter-evaluasi dan label `(Recommended)` yang beralasan teknis kuat.
 
 ---
 
 ## LSN-004: Perubahan `docs/SPEC.md` Wajib Memiliki Jejak ADR Eksplisit & Larangan Klaim Absolut Tanpa Bukti Output
-- **Tanggal:** 2026-12-14
-- **Kejadian:** Saat menyelaraskan redaksi kalimat wewenang CS pada `docs/SPEC.md` Baris 17 atas persetujuan pemilik proyek, perubahan tersebut hanya ditautkan ke `ADR-012` lama tanpa membuat ADR baru yang mencatat revisi teks `SPEC.md`, serta laporan sempat memakai frasa absolut *"0 selisih spesifikasi"* tanpa merinci metode verifikasi per klausul.
-- **Akar Masalah:** Agent memperlakukan penyelarasan kalimat `docs/SPEC.md` seperti suntingan dokumentasi biasa dan merangkum hasil audit dengan bahasa kualitatif absolut.
-- **Aturan Baru:** Ditegaskan pada `AGENTS.md` Cara Kerja #5 dan #8: `docs/SPEC.md` hanya boleh diubah atas persetujuan eksplisit di percakapan saat ini dan wajib dicatat sebagai ADR baru di `docs/DECISIONS.md`; serta dilarang menulis klaim absolut (*"sempurna"*, *"0 selisih"*, *"100%"*) tanpa bukti perintah dan output pemeriksaan yang nyata.
-- **Cara Mencegah:** Setiap kali menyentuh `docs/SPEC.md`, buat entri `ADR-XXX` baru pada giliran yang sama; setiap laporan pemeriksaan wajib mencantumkan metode, perintah yang dijalankan, output angka faktual, dan daftar baris yang diperiksa.
+- **Tanggal:** 2026-12-15
+- **Fase / Konteks:** Audit Kepatuhan & Penguncian Aturan Fase 0–9
+- **Temuan (Kejadian):** Audit kepatuhan menemukan bahwa: (1) handler fallback HTTP `500` di `backend/app/core/errors.py` mengembalikan kode `INTERNAL_ERROR` yang belum tercatat di `docs/SPEC.md` Bagian 7; (2) penyelarasan kalimat hak `reject` refund CS di `docs/SPEC.md` Bagian 2 memerlukan ADR khusus; dan (3) laporan audit sempat menggunakan klaim absolut tanpa rincian output perintah.
+- **Akar Masalah:** Penyelarasan redaksi pada dokumen spesifikasi diperlakukan seperti suntingan dokumentasi biasa, dan ringkasan hasil pemeriksaan ditulis dengan bahasa kualitatif.
+- **Perbaikan yang Diterapkan & Bukti Verifikasi:** Atas persetujuan pemilik proyek, `INTERNAL_ERROR: 500` ditambahkan ke `docs/SPEC.md` Bagian 7, seluruh penyelarasan spesifikasi dikunci dalam `ADR-014` (`docs/DECISIONS.md`), dan seluruh laporan tugas berikutnya selalu menyertakan perintah pemeriksaan beserta angka output nyata (`78 passed`, `79 passed`, durasi aktual).
+- **Aturan Baru:** `docs/SPEC.md` hanya boleh diubah atas persetujuan eksplisit di percakapan saat ini dengan pencatatan ADR baru (`AGENTS.md` #8), dan dilarang menulis klaim absolut (*"sempurna"*, *"0 selisih"*, *"100%"*) tanpa bukti perintah dan output nyata (`AGENTS.md` #5).
+- **Cara Mencegah:** Setiap perubahan pada `docs/SPEC.md` wajib berpasangan dengan `ADR-XXX` baru pada commit yang sama; setiap klaim kelulusan test/build wajib mencantumkan baris perintah dan hasil keluarannya.
+
+---
+
+## LSN-005: Polusi Query `?next=` Saat Pergantian Role Berurutan (`Logout -> Login Beda Role`) di Satu Tab Browser
+- **Tanggal:** 2026-12-15
+- **Fase / Konteks:** Fase 12 — Frontend Next.js (Ditemukan saat Manual Smoke Testing oleh Pemilik Proyek)
+- **Temuan (Kejadian):** Saat uji manual di `http://localhost:3000`, login sebagai `ADMIN` dan `CS` berhasil normal, namun setelah klik `Logout` dari akun `CS`/`ADMIN` lalu login menggunakan akun `CUSTOMER` di tab browser yang sama, pengguna langsung mendarat di halaman **`403 FORBIDDEN`**.
+- **Akar Masalah:**
+  1. Saat tombol `Logout` di `frontend/src/components/AppShell.tsx` diklik pada halaman `/cs/customers` (atau `/admin/products`), pemanggilan `setUser(null)` di `AuthProvider.tsx` memicu *re-render* sesaat ketika `RoleGuard` halaman lama masih ter-*mount*, sehingga `useEffect` pada `RoleGuard` menimpa URL menjadi `/login?next=%2Fcs%2Fcustomers`.
+  2. Halaman `frontend/src/app/login/page.tsx` langsung me-redirect pengguna yang baru login ke parameter `next` tanpa memvalidasi apakah role baru (`CUSTOMER`) berhak mengakses `/cs/customers`.
+  3. Skrip verifikasi otomatis awal membuat 3 instance `httpx.Client` terpisah untuk tiap role, sehingga tidak menguji transisi *sequential role-switching* dalam satu tab/sesi yang sama.
+- **Perbaikan yang Diterapkan & Bukti Verifikasi:**
+  1. Menambahkan state `loggingOut` pada `frontend/src/components/AuthProvider.tsx` agar aksi `Logout` selalu mengarahkan bersih ke `/login` tanpa menempelkan `?next=<path_lama>`.
+  2. Menambahkan fungsi `isPathAllowedForRole(pathname, role)` dan `resolvePostLoginTarget(nextParam, role)` di `frontend/src/lib/format.ts` (dipakai oleh `frontend/src/app/login/page.tsx`) sehingga parameter `?next=` milik role lain otomatis diabaikan dan diarahkan ke beranda default role (`/catalog`, `/cs/customers`, atau `/admin/products`), sementara navigasi URL terlarang secara langsung saat sudah login tetap menampilkan halaman `403 FORBIDDEN` eksplisit di tempat.
+  3. Menambahkan 4 unit test regresi di `frontend/tests/post-login-routing.test.mjs` (`node --experimental-strip-types --test`: **`4 pass, 0 fail`**), memverifikasi simulasi pergantian 3 role berurutan dalam 1 client (`SEQUENTIAL_SINGLE_TAB_ROLE_SWITCH_VERIFIED_OK`), dan dikonfirmasi lulus *manual smoke testing* oleh pemilik proyek.
+- **Aturan Baru:** Ditambahkan ke Checklist Akhir Fase di `docs/WORKFLOW.md` Bagian 4: setiap fitur UI/autentikasi multi-role wajib diuji dengan skenario pergantian role berurutan dalam satu sesi/tab (`Role A -> Logout -> Role B`) tanpa polusi state atau parameter URL redirect.
+- **Cara Mencegah:** Selalu pisahkan alur *intentional logout* dari *unauthenticated direct access* pada guard halaman, validasi setiap parameter redirect pasca-login terhadap matriks RBAC role aktif, dan pertahankan regression test `post-login-routing.test.mjs`.
+
+---
+
+## LSN-006: Bentrok Manifest `.next` Saat Menjalankan `next build` di Atas Container `next dev` Aktif & Kebersihan `*.tsbuildinfo`
+- **Tanggal:** 2026-12-15
+- **Fase / Konteks:** Fase 12 — Verifikasi Production Build Frontend Next.js di Docker Compose
+- **Temuan (Kejadian):**
+  1. Saat menjalankan `docker compose exec -T frontend npm run build` ketika proses utama container `nusabill-frontend` (`next dev`) sedang aktif memantau volume `/app/.next`, kompilasi TypeScript berhasil namun tahap pengumpulan manifest gagal dengan `Error: Invariant: no direct app page entry found for /_not-found`.
+  2. Eksekusi `tsc` dan `next build` di dalam container dengan bind-mount `./frontend:/app` menghasilkan file cache inkremental `frontend/tsconfig.tsbuildinfo` yang muncul sebagai *untracked file* di `git status`.
+- **Akar Masalah:** Dua proses Next.js (`next dev` watcher dan `next build` compiler) menulis dan menghapus file manifest secara bersamaan di volume bernama `frontend_next` (`/app/.next`), sementara `.gitignore` baru mencantumkan `frontend/.next/` dan `next-env.d.ts` tetapi belum mencantumkan `*.tsbuildinfo`.
+- **Perbaikan yang Diterapkan & Bukti Verifikasi:**
+  1. Menghentikan sementara watcher `nusabill-frontend` (`docker compose stop frontend`), membersihkan isi `/app/.next/*`, lalu menjalankan `npm run build` dalam container satu-kali jalan (`docker compose run --rm --no-deps frontend ... npm run build`) -> lulus bersih **`Compiled successfully in 18.4s`, `Generating static pages (21/21)`** (exit code `0`), diikuti pembersihan `.next` sebelum menyalakan kembali `next dev`.
+  2. Menambahkan pola `*.tsbuildinfo` ke `.gitignore` dan memverifikasi `git status -s` bersih dari artefak cache TypeScript.
+- **Aturan Baru:** Jangan pernah menjalankan `next build` secara paralel di dalam direktori `.next` yang sama dengan proses `next dev` yang sedang berjalan; hentikan watcher `frontend` terlebih dahulu atau gunakan direktori build terisolasi.
+- **Cara Mencegah:** Saat memverifikasi build produksi frontend lokal maupun di skrip CI, jalankan `next build` pada container tanpa watcher `next dev` aktif, dan jaga seluruh file artefak build (`*.tsbuildinfo`, `.next/`) tetap tercantum di `.gitignore`.
+
+---
+
+## LSN-007: Interaksi Trigger Append-Only & Constraint PostgreSQL terhadap `/test/reset` dan Bug Injection
+- **Tanggal:** 2026-12-15
+- **Fase / Konteks:** Fase 10 (`/test/*` Hooks) & Fase 11 (Bug Injection `BUG_*`)
+- **Temuan (Kejadian):**
+  1. Pada Fase 10, pengosongan database menggunakan `DELETE FROM` ditolak oleh trigger PostgreSQL `BEFORE UPDATE OR DELETE ... FOR EACH ROW` (`ERRCODE 55000`) pada tabel `wallet_ledger`, `payment_events`, dan `audit_logs`.
+  2. Pada Fase 11, jika `BUG_DOUBLE_CHARGE` hanya melewatkan lookup `existing_attempt`, retry pembayaran akan tertahan `409 INVALID_STATE_TRANSITION` (`PAID -> PAID`) atau ter-rollback oleh `uq_payment_attempts_user_idempotency_key`; sedangkan jika `BUG_NEGATIVE_BALANCE` langsung menulis nilai negatif ke `wallets.balance`, PostgreSQL melempar `500 CheckViolation` (`ck_wallets_balance_non_negative`).
+- **Akar Masalah:** Pertahanan berlapis di level skema PostgreSQL (trigger append-only, `UNIQUE`, dan `CHECK` constraint dari Fase 1) bekerja sesuai desain untuk memblokir korupsi data, sehingga mekanisme reset test dan simulasi bug aplikasi harus dirancang selaras dengan perilaku engine PostgreSQL tanpa melemahkan skema DB.
+- **Perbaikan yang Diterapkan & Bukti Verifikasi:**
+  1. `POST /test/reset` diimplementasikan memakai `TRUNCATE TABLE ... RESTART IDENTITY CASCADE` di bawah `pg_advisory_xact_lock` (`ADR-015`) yang mengosongkan ke-14 tabel bisnis tanpa menonaktifkan trigger; diverifikasi di `test_reset_truncates_append_only_tables_resets_runtime_and_seeds_baseline` bahwa `DELETE FROM audit_logs` pasca-reset tetap ditolak trigger DB.
+  2. `BUG_DOUBLE_CHARGE` dan `BUG_NEGATIVE_BALANCE` diimplementasikan tanpa menyentuh/menghapus satu pun constraint PostgreSQL (`ADR-016`): retry `BUG_DOUBLE_CHARGE` memotong ulang wallet dengan suffix unik internal pada kolom DB, sementara `BUG_NEGATIVE_BALANCE` melepas `SELECT ... FOR UPDATE` + cek saldo dan mencatat debit penuh di `wallet_ledger` (membuat `SUM(wallet_ledger.amount) < 0` yang langsung tertangkap `GET /test/invariants`); seluruh regresi saat flag `OFF` lulus **`79 passed`** di `pytest`.
+- **Aturan Baru:** Fitur testability (`/test/*`) dan bug injection (`BUG_*`) dilarang keras menghapus, mematikan, atau memperlemah trigger maupun constraint skema PostgreSQL.
+- **Cara Mencegah:** Setiap kali merancang test hook atau simulasi bug baru (termasuk pada Tahap C `C2` & `C7` nanti), periksa terlebih dahulu seluruh `CheckConstraint`, `UniqueConstraint`, dan trigger di `backend/app/models/` serta `0001_initial_schema.py` sebelum menulis rencana implementasi.
