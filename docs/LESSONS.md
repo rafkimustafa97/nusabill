@@ -15,6 +15,7 @@ Dokumen ini adalah catatan sejarah rekayasa (*engineering track record*) proyek 
 | [`LSN-005`](#lsn-005-polusi-query-next-saat-pergantian-role-berurutan-logout---login-beda-role-di-satu-tab-browser) | 2026-12-15 | Fase 12 (Frontend Smoke Test) | Bug Auth / RBAC UI | `Admin/CS -> Logout -> Login Customer` menjatuhkan Customer ke halaman `403` | Guard `loggingOut` di `AuthProvider.tsx` + `resolvePostLoginTarget` di `format.ts` + 4 test regresi hijau |
 | [`LSN-006`](#lsn-006-bentrok-manifest-next-saat-menjalankan-next-build-di-atas-container-next-dev-aktif--kebersihan-tsbuildinfo) | 2026-12-15 | Fase 12 (Frontend Build) | Build & Git Hygiene | `next build` paralel dengan watcher `next dev` gagal pada manifest `/_not-found` & menyisakan `tsconfig.tsbuildinfo` | Isolasi `.next` sebelum `next build` (`21/21` halaman lulus) + entri `*.tsbuildinfo` di `.gitignore` |
 | [`LSN-007`](#lsn-007-interaksi-trigger-append-only--constraint-postgresql-terhadap-testreset-dan-bug-injection) | 2026-12-15 | Fase 10 & Fase 11 | DB Integrity & Testability | Trigger append-only menolak `DELETE` saat reset, & constraint `UNIQUE`/`CHECK` menahan simulasi bug finansial | `TRUNCATE ... RESTART IDENTITY CASCADE` (`ADR-015`) & simulasi bug tanpa melemahkan skema DB (`ADR-016`) |
+| [`LSN-008`](#lsn-008-duplikasi-literal-sku-pada-seeder-order-demo-memicu-keyerror-terhadap-katalog-sumber) | 2026-12-16 | Fase 13 (Demo Seed) | Single-Source Data | Hardcode string SKU `DATA-BULANAN-15GB` di `DEMO_ORDER_SKUS` gagal `KeyError` pada `pytest` | Referensi langsung `tuple(item["sku"] for item in SEED_PRODUCTS)` & lulus `82 passed` |
 
 ---
 
@@ -106,3 +107,14 @@ Dokumen ini adalah catatan sejarah rekayasa (*engineering track record*) proyek 
   2. `BUG_DOUBLE_CHARGE` dan `BUG_NEGATIVE_BALANCE` diimplementasikan tanpa menyentuh/menghapus satu pun constraint PostgreSQL (`ADR-016`): retry `BUG_DOUBLE_CHARGE` memotong ulang wallet dengan suffix unik internal pada kolom DB, sementara `BUG_NEGATIVE_BALANCE` melepas `SELECT ... FOR UPDATE` + cek saldo dan mencatat debit penuh di `wallet_ledger` (membuat `SUM(wallet_ledger.amount) < 0` yang langsung tertangkap `GET /test/invariants`); seluruh regresi saat flag `OFF` lulus **`79 passed`** di `pytest`.
 - **Aturan Baru:** Fitur testability (`/test/*`) dan bug injection (`BUG_*`) dilarang keras menghapus, mematikan, atau memperlemah trigger maupun constraint skema PostgreSQL.
 - **Cara Mencegah:** Setiap kali merancang test hook atau simulasi bug baru (termasuk pada Tahap C `C2` & `C7` nanti), periksa terlebih dahulu seluruh `CheckConstraint`, `UniqueConstraint`, dan trigger di `backend/app/models/` serta `0001_initial_schema.py` sebelum menulis rencana implementasi.
+
+---
+
+## LSN-008: Duplikasi Literal SKU pada Seeder Order Demo Memicu `KeyError` terhadap Katalog Sumber
+- **Tanggal:** 2026-12-16
+- **Fase / Konteks:** Fase 13 — Implementasi `seed_demo_dataset()` (`backend/app/services/seed_service.py`)
+- **Temuan (Kejadian):** Eksekusi pertama `test_demo_seed_is_idempotent_creates_1_2_10_30_5_50_and_preserves_invariants` gagal dengan `KeyError: 'DATA-BULANAN-15GB'` pada baris pengambilan produk untuk 50 order demo.
+- **Akar Masalah:** `DEMO_ORDER_SKUS` menulis ulang daftar string literal SKU secara manual alih-alih merujuk konstanta sumber `SEED_PRODUCTS` yang berada di file yang sama (`seed_service.py`), sehingga terdapat satu nama SKU yang tidak identik dengan definisi asli katalog Fase 3.
+- **Perbaikan yang Diterapkan & Bukti Verifikasi:** Mengubah `DEMO_ORDER_SKUS` agar diturunkan langsung dari sumber tunggal `tuple(item["sku"] for item in SEED_PRODUCTS)`, lalu memverifikasi ulang seluruh suite `pytest` (`82 passed`) serta eksekusi ganda `python /scripts/seed.py`.
+- **Aturan Baru:** Data turunan pada seeder atau fixture dilarang menulis ulang string kode/SKU literal bila konstanta sumber (`SEED_PRODUCTS`, `SEED_PROMOS`) sudah tersedia; selalu turunkan secara terprogram dari sumber tunggal.
+- **Cara Mencegah:** Gunakan referensi langsung ke struktur data induk (`SEED_PRODUCTS` / `SEED_PROMOS`) dan jalankan test integrasi seeder terhadap database nyata sebelum menyerahkan pekerjaan.

@@ -1,4 +1,11 @@
-"""Idempotent database seed runner for NusaBill (30 catalog products + 5 standard promos)."""
+"""Idempotent demo & staging database seed runner for NusaBill (Phase 13).
+
+Seeds:
+- 1 ADMIN account, 2 CS accounts, 10 CUSTOMER accounts (with funded wallets)
+- 30 realistic digital catalog products (DATA, PULSA, VOUCHER)
+- 5 standard promotional codes (active, fixed, expired, quota-exhausted, high min-spend)
+- 50 realistic orders distributed across all 10 OrderStatus lifecycle states
+"""
 
 from pathlib import Path
 import sys
@@ -16,18 +23,27 @@ def _configure_backend_path() -> None:
 
 
 def main() -> None:
-    """Execute idempotent catalog & promo seeding and report summary."""
+    """Execute idempotent NusaBill demo seeding and print verification summary."""
     _configure_backend_path()
 
     from app.core.database import SessionLocal
-    from app.services.seed_service import seed_catalog_products, seed_promos
+    from app.services.seed_service import seed_demo_dataset
+    from app.services.wallet_service import check_all_wallet_invariants
 
     with SessionLocal() as db:
-        seeded_products = seed_catalog_products(db)
-        seeded_promos = seed_promos(db)
+        summary = seed_demo_dataset(db)
+        inv = check_all_wallet_invariants(db)
+        if not inv.ok:
+            raise RuntimeError(
+                f"Wallet invariant violation detected after demo seed: {inv.violations}"
+            )
+
         print(
-            f"NusaBill seed complete: {len(seeded_products)} catalog products and "
-            f"{len(seeded_promos)} promos upserted."
+            "NusaBill demo seed complete: "
+            f"{summary['admins']} admin, {summary['cs_users']} CS, "
+            f"{summary['customers']} customers, {summary['products']} products, "
+            f"{summary['promos']} promos, {summary['orders_total']} total orders "
+            f"({summary['orders_created']} newly created), invariants_ok={inv.ok}."
         )
 
 

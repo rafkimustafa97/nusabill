@@ -275,3 +275,23 @@ Dokumen ini adalah sumber kebenaran pendamping [`docs/SPEC.md`](./SPEC.md) yang 
   3. **Disiplin Testability UI (`375px`, Anti-Animasi, & Transparansi Error):**
      - Seluruh animasi/transisi CSS dinonaktifkan secara global (`globals.css` + `@media (prefers-reduced-motion: reduce)`), navbar menampilkan item role tanpa tersembunyi di lebar `375px`, setiap error API menampilkan `code` dan `message` di elemen `data-testid` terpisah, dan katalog lengkap selector didokumentasikan di `docs/UI_TESTIDS.md` serta `docs/UI_FLOWS.md`.
 - **Dampak:** Frontend siap diuji manual maupun otomatis oleh Playwright TypeScript untuk ke-3 role tanpa perubahan dependensi `package.json` dan tanpa mengubah kontrak backend.
+
+---
+
+## ADR-018: Seed Data Demo Idempoten (`1/2/10/30/5/50`), Isolasi `APP_ENV=demo` vs `staging`, Kompatibilitas Pooler Supabase `:6543`, & Container Produksi Non-Root (Fase 13)
+- **Tanggal:** 2026-12-16
+- **Status:** Disetujui
+- **Konteks:** Fase 13 menyiapkan data demo realistis (`scripts/seed.py`) serta konfigurasi deployment terpisah untuk lingkungan **Staging** (target E2E/CI) dan **Demo** (showcase publik) di atas Vercel (Next.js), Render/Railway (FastAPI container), dan Supabase PostgreSQL. Diperlukan keputusan teknis mengenai: (1) pemisahan `scripts/seed.py` dari `POST /test/reset`, (2) kompatibilitas driver `psycopg3` terhadap Supabase Transaction Pooler port `6543` vs migrasi Alembic di port `5432`, (3) penguncian `/test/*` dan CORS pada lingkungan demo/staging, serta (4) struktur Dockerfile produksi non-root.
+- **Keputusan:**
+  1. **Pemisahan `seed_demo_dataset()` (`scripts/seed.py`) dari `POST /test/reset`:**
+     - `scripts/seed.py` menjalankan `seed_demo_dataset()` secara idempoten (berkunci `orders.idempotency_key = demo-seed-order-01..50` dan top-up berpasangan `PaymentAttempt` + `WalletLedger`) untuk membuat tepat **1 Admin, 2 CS, 10 Customer, 30 Produk, 5 Promo, dan 50 Order** merata di ke-10 `OrderStatus` dengan menjaga invariant `BR-09` (`invariants.ok = true`).
+     - `POST /test/reset` tetap mempertahankan kontrak baseline minimal Fase 10 (`ADR-015`: 3 user, 30 produk, 5 promo, 0 order) agar test otomatis selalu mulai dari state bersih.
+  2. **Kompatibilitas Supabase Port `6543` (Transaction Pooler) vs `5432` (Direct/Session):**
+     - `app/core/database.py` (`build_engine_connect_args`) otomatis menonaktifkan *server-side prepared statement* `psycopg3` (`{"prepare_threshold": None}`) ketika `DATABASE_URL` menggunakan port `6543` (atau `DB_DISABLE_PREPARED_STATEMENTS=true`).
+     - `alembic/env.py` menggunakan `Settings.migration_database_url` yang memprioritaskan `DIRECT_DATABASE_URL` (port `5432` session mode) agar operasi DDL dan lock migrasi aman.
+  3. **Isolasi `APP_ENV=demo` vs `APP_ENV=staging` & Pengetatan CORS:**
+     - Baik `APP_ENV=production` maupun `APP_ENV=demo` (`NON_TEST_HOOK_ENVS`) menonaktifkan seluruh endpoint `/test/*` (`404 NOT_FOUND`) dan memaksa seluruh `BUG_*` bernilai `False`, sementara `APP_ENV=staging` mengaktifkan `/test/*` dengan validasi *fail-fast* secret non-default.
+     - `CORS_ORIGINS="*"` ditolak otomatis di luar `development`/`test`, dan `CORSMiddleware` di `app/main.py` dikunci ke daftar method serta header eksplisit.
+  4. **Multi-Stage `backend/Dockerfile` (`dev` & Default `prod` Non-Root):**
+     - `docker-compose.yml` lokal menunjuk `target: dev`, sedangkan stage akhir default `prod` memakai user non-root `appuser` (`UID 10001`), tanpa dev package, dilengkapi `HEALTHCHECK` ke `/health`, dan mendukung `$PORT` dinamis Render/Railway.
+- **Dampak:** Aplikasi siap di-deploy ke Vercel + Render/Railway + Supabase dengan isolasi penuh antara Staging dan Demo, terdokumentasi di `docs/DEMO_ACCOUNTS.md` dan `docs/DEPLOYMENT.md`.

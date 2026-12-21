@@ -9,6 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 DEFAULT_JWT_SECRET = "change-me-local-jwt-secret-min-32-chars"
 DEFAULT_TEST_SECRET = "change-me-local-test-secret"
 DEFAULT_WEBHOOK_SECRET = "change-me-local-webhook-secret"
+NON_TEST_HOOK_ENVS = frozenset({"production", "demo"})
 
 
 class Settings(BaseSettings):
@@ -29,6 +30,14 @@ class Settings(BaseSettings):
         default="postgresql+psycopg://nusabill:nusabill_dev_password@localhost:5432/nusabill",
         alias="DATABASE_URL",
     )
+    direct_database_url: str | None = Field(
+        default=None,
+        alias="DIRECT_DATABASE_URL",
+    )
+    db_disable_prepared_statements: bool = Field(
+        default=False,
+        alias="DB_DISABLE_PREPARED_STATEMENTS",
+    )
 
     jwt_secret: str = Field(
         default=DEFAULT_JWT_SECRET,
@@ -47,7 +56,7 @@ class Settings(BaseSettings):
         alias="CORS_ORIGINS",
     )
 
-    # Phase 11 core bug injection feature flags (all default OFF; forced OFF in production)
+    # Phase 11 core bug injection feature flags (all default OFF; forced OFF in production/demo)
     bug_double_charge: bool = Field(default=False, alias="BUG_DOUBLE_CHARGE")
     bug_negative_balance: bool = Field(default=False, alias="BUG_NEGATIVE_BALANCE")
     bug_promo_expired_ok: bool = Field(default=False, alias="BUG_PROMO_EXPIRED_OK")
@@ -62,9 +71,20 @@ class Settings(BaseSettings):
         """Parse comma-separated CORS origins into a clean list."""
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
+    @property
+    def is_test_hooks_disabled_env(self) -> bool:
+        """Return True when `/test/*` and `BUG_*` must be unconditionally disabled (`production`, `demo`)."""
+        return self.app_env.strip().lower() in NON_TEST_HOOK_ENVS
+
+    @property
+    def migration_database_url(self) -> str:
+        """Return session/direct DB URL (port 5432) for Alembic when set, else `database_url`."""
+        direct = (self.direct_database_url or "").strip()
+        return direct if direct else self.database_url
+
     @model_validator(mode="after")
     def validate_non_dev_secrets(self) -> "Settings":
-        """Fail fast outside development/test if placeholder or weak secrets are used."""
+        """Fail fast outside development/test if placeholder secrets or wildcard CORS are used."""
         env_lower = self.app_env.strip().lower()
         if env_lower not in {"development", "test"}:
             if self.jwt_secret == DEFAULT_JWT_SECRET or len(self.jwt_secret) < 32:
@@ -75,9 +95,13 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "WEBHOOK_SECRET must be explicitly replaced outside development/test."
                 )
-            if env_lower != "production" and self.test_secret == DEFAULT_TEST_SECRET:
+            if not self.is_test_hooks_disabled_env and self.test_secret == DEFAULT_TEST_SECRET:
                 raise ValueError(
                     "TEST_SECRET must be explicitly replaced in non-local environments (e.g. staging)."
+                )
+            if "*" in self.cors_origin_list or not self.cors_origin_list:
+                raise ValueError(
+                    "CORS_ORIGINS must specify explicit origin URLs (wildcard '*' is forbidden outside development/test)."
                 )
         return self
 

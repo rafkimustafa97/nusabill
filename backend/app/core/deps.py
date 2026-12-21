@@ -92,9 +92,9 @@ def require_role(*allowed_roles: UserRole) -> Callable[[User], User]:
 
 
 def require_test_access(request: Request) -> None:
-    """Guard `/test/*` endpoints: return 404 in production or when X-Test-Secret mismatches."""
+    """Guard `/test/*` endpoints: return 404 in production/demo or when X-Test-Secret mismatches."""
     settings = get_settings()
-    if settings.app_env.strip().lower() == "production":
+    if settings.is_test_hooks_disabled_env:
         raise AppError(
             code="NOT_FOUND",
             message="Not found.",

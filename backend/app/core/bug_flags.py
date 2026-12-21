@@ -48,7 +48,7 @@ class BugFlagRegistry:
 
     @staticmethod
     def _is_production(settings: Settings) -> bool:
-        return settings.app_env.strip().lower() == "production"
+        return settings.is_test_hooks_disabled_env
 
     @staticmethod
     def _env_value(settings: Settings, flag: BugFlag) -> bool:

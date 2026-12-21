@@ -2,14 +2,32 @@
 
 from datetime import timedelta
 from typing import TypedDict
+import uuid
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.clock import clock
 from app.core.security import hash_password
+from app.models.billing import AuditLog, Refund
 from app.models.catalog import Product, Promo
-from app.models.enums import DiscountType, ProductCategory, UserRole, UserStatus
+from app.models.enums import (
+    DiscountType,
+    LedgerRefType,
+    LedgerType,
+    OrderStatus,
+    PaymentAttemptStatus,
+    PaymentMethodType,
+    PaymentProvider,
+    PaymentPurpose,
+    ProductCategory,
+    RefundDestination,
+    RefundStatus,
+    UserRole,
+    UserStatus,
+)
+from app.models.order import Order, OrderItem
+from app.models.payment import PaymentAttempt, PaymentEvent
 from app.models.user import User
 from app.models.wallet import Wallet
 
@@ -503,7 +521,7 @@ SEED_PROMOS: list[SeedPromoItem] = [
 ]
 
 
-def seed_promos(db: Session) -> list[Promo]:
+def seed_promos(db: Session, *, preserve_consumed: bool = False) -> list[Promo]:
     """Idempotently upsert the 5 standard promos (active, fixed, expired, exhausted, high min_spend)."""
     now = clock.now()
     existing_by_code = {
@@ -540,7 +558,8 @@ def seed_promos(db: Session) -> list[Promo]:
             promo.max_discount = item["max_discount"]
             promo.min_spend = item["min_spend"]
             promo.quota = item["quota"]
-            promo.used = item["used"]
+            if not preserve_consumed:
+                promo.used = item["used"]
             promo.valid_from = valid_from
             promo.valid_to = valid_to
             promo.active = item["active"]
@@ -551,3 +570,450 @@ def seed_promos(db: Session) -> list[Promo]:
     for promo in result:
         db.refresh(promo)
     return result
+
+
+DEMO_STAFF_ACCOUNTS: tuple[tuple[str, str, UserRole], ...] = (
+    ("admin@nusabill.test", "Admin NusaBill", UserRole.ADMIN),
+    ("cs@nusabill.test", "CS NusaBill", UserRole.CS),
+    ("cs2@nusabill.test", "Siti Rahma (CS)", UserRole.CS),
+)
+
+DEMO_CUSTOMER_ACCOUNTS: tuple[tuple[str, str, int], ...] = (
+    ("customer@nusabill.test", "Customer NusaBill", 350_000),
+    ("budi.santoso@nusabill.test", "Budi Santoso", 500_000),
+    ("citra.lestari@nusabill.test", "Citra Lestari", 250_000),
+    ("dimas.pratama@nusabill.test", "Dimas Pratama", 750_000),
+    ("eka.putri@nusabill.test", "Eka Putri", 150_000),
+    ("fajar.nugroho@nusabill.test", "Fajar Nugroho", 400_000),
+    ("gita.permata@nusabill.test", "Gita Permata", 300_000),
+    ("hendra.wijaya@nusabill.test", "Hendra Wijaya", 1_200_000),
+    ("indah.kusuma@nusabill.test", "Indah Kusuma", 200_000),
+    ("joko.susilo@nusabill.test", "Joko Susilo", 80_000),
+)
+
+DEMO_ORDER_STATUS_ROTATION: tuple[OrderStatus, ...] = (
+    OrderStatus.DRAFT,
+    OrderStatus.PENDING_PAYMENT,
+    OrderStatus.PAID,
+    OrderStatus.PROCESSING,
+    OrderStatus.COMPLETED,
+    OrderStatus.CANCELLED,
+    OrderStatus.EXPIRED,
+    OrderStatus.REFUND_REQUESTED,
+    OrderStatus.REFUNDED,
+    OrderStatus.REFUND_REJECTED,
+)
+
+DEMO_ORDER_SKUS: tuple[str, ...] = tuple(item["sku"] for item in SEED_PRODUCTS)
+
+_PAID_OR_POST_PAID = frozenset(
+    {
+        OrderStatus.PAID,
+        OrderStatus.PROCESSING,
+        OrderStatus.COMPLETED,
+        OrderStatus.REFUND_REQUESTED,
+        OrderStatus.REFUNDED,
+        OrderStatus.REFUND_REJECTED,
+    }
+)
+
+
+class DemoSeedSummary(TypedDict):
+    """Summary counts returned by `seed_demo_dataset`."""
+
+    admins: int
+    cs_users: int
+    customers: int
+    products: int
+    promos: int
+    orders_created: int
+    orders_total: int
+
+
+def _idempotent_demo_topup_in_tx(
+    db: Session,
+    *,
+    user_id: uuid.UUID,
+    amount: int,
+    idem_key: str,
+    description: str,
+) -> None:
+    """Credit positive `amount` once per `(user_id, idem_key)` keeping BR-09 ledger invariant intact."""
+    from app.services.wallet_service import credit_wallet_in_tx
+
+    existing = db.scalar(
+        select(PaymentAttempt.id).where(
+            PaymentAttempt.user_id == user_id,
+            PaymentAttempt.idempotency_key == idem_key,
+        )
+    )
+    if existing is not None or amount <= 0:
+        return
+
+    now = clock.now()
+    attempt = PaymentAttempt(
+        purpose=PaymentPurpose.TOPUP,
+        order_id=None,
+        user_id=user_id,
+        method_type=PaymentMethodType.VA,
+        channel="DEMO_SEED_TOPUP",
+        provider=PaymentProvider.FAKE,
+        provider_ref=f"DEMO-TOPUP-{idem_key.upper()}",
+        amount=amount,
+        fee=0,
+        paid_amount=amount,
+        status=PaymentAttemptStatus.PAID,
+        expires_at=None,
+        paid_at=now,
+        idempotency_key=idem_key,
+        request_payload={"amount": amount, "source": "demo_seed"},
+        response_payload={"status": "PAID", "credited_amount": amount},
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(attempt)
+    db.flush()
+
+    credit_wallet_in_tx(
+        db,
+        user_id=user_id,
+        amount=amount,
+        ledger_type=LedgerType.TOPUP,
+        ref_type=LedgerRefType.PAYMENT_ATTEMPT,
+        ref_id=attempt.id,
+        description=description,
+        now=now,
+    )
+
+
+def seed_demo_dataset(db: Session) -> DemoSeedSummary:
+    """Idempotently seed 1 Admin, 2 CS, 10 Customers, 30 Products, 5 Promos, and 50 Orders."""
+    from app.services.invoice_service import ensure_invoice_for_paid_order_in_tx
+    from app.services.promo_service import calculate_promo_discount
+    from app.services.wallet_service import (
+        credit_wallet_in_tx,
+        debit_wallet_in_tx,
+        ensure_user_wallet,
+    )
+
+    products = seed_catalog_products(db)
+    promos = seed_promos(db, preserve_consumed=True)
+    products_by_sku = {p.sku: p for p in products}
+    promos_by_code = {p.code: p for p in promos}
+
+    now = clock.now()
+    pwd_hash = get_baseline_password_hash()
+
+    # 1. Upsert 1 Admin + 2 CS accounts
+    staff_by_email: dict[str, User] = {}
+    for email, full_name, role in DEMO_STAFF_ACCOUNTS:
+        user = db.scalar(select(User).where(func.lower(User.email) == email.lower()))
+        if user is None:
+            user = User(
+                email=email,
+                password_hash=pwd_hash,
+                full_name=full_name,
+                role=role,
+                status=UserStatus.ACTIVE,
+                failed_login_count=0,
+                locked_until=None,
+                created_at=now,
+                updated_at=now,
+            )
+            db.add(user)
+            db.flush()
+        else:
+            user.full_name = full_name
+            user.role = role
+            user.status = UserStatus.ACTIVE
+            user.updated_at = now
+            db.flush()
+        staff_by_email[email] = user
+
+    # 2. Upsert 10 Customer accounts + wallets + initial spendable balances
+    customers: list[User] = []
+    for cust_idx, (email, full_name, init_balance) in enumerate(
+        DEMO_CUSTOMER_ACCOUNTS,
+        start=1,
+    ):
+        cust = db.scalar(select(User).where(func.lower(User.email) == email.lower()))
+        if cust is None:
+            cust = User(
+                email=email,
+                password_hash=pwd_hash,
+                full_name=full_name,
+                role=UserRole.CUSTOMER,
+                status=UserStatus.ACTIVE,
+                failed_login_count=0,
+                locked_until=None,
+                created_at=now,
+                updated_at=now,
+            )
+            db.add(cust)
+            db.flush()
+        else:
+            cust.full_name = full_name
+            cust.role = UserRole.CUSTOMER
+            cust.status = UserStatus.ACTIVE
+            cust.updated_at = now
+            db.flush()
+
+        ensure_user_wallet(db, cust.id)
+        _idempotent_demo_topup_in_tx(
+            db,
+            user_id=cust.id,
+            amount=init_balance,
+            idem_key=f"demo-wallet-init-{cust_idx:02d}",
+            description=f"Initial demo wallet funding for {email}",
+        )
+        customers.append(cust)
+
+    db.commit()
+
+    admin_user = staff_by_email["admin@nusabill.test"]
+    cs_reviewer = staff_by_email["cs2@nusabill.test"]
+    hemat10 = promos_by_code["HEMAT10"]
+
+    # 3. Idempotently seed 50 realistic orders across all 10 OrderStatus states (5 per status)
+    orders_created = 0
+    for idx in range(50):
+        order_num = idx + 1
+        idem_key = f"demo-seed-order-{order_num:02d}"
+        customer = customers[idx % len(customers)]
+
+        existing_order = db.scalar(
+            select(Order.id).where(
+                Order.user_id == customer.id,
+                Order.idempotency_key == idem_key,
+            )
+        )
+        if existing_order is not None:
+            continue
+
+        target_status = DEMO_ORDER_STATUS_ROTATION[idx % len(DEMO_ORDER_STATUS_ROTATION)]
+        sku = DEMO_ORDER_SKUS[(idx * 3 + idx // 10) % len(DEMO_ORDER_SKUS)]
+        product = products_by_sku[sku]
+        qty = 2 if (idx % 4 == 1 and product.price <= 250_000) else 1
+        subtotal = product.price * qty
+
+        use_promo = (idx % 5 == 0) and subtotal >= hemat10.min_spend and hemat10.used < hemat10.quota
+        discount = (
+            calculate_promo_discount(
+                subtotal=subtotal,
+                discount_type=hemat10.discount_type,
+                value=hemat10.value,
+                max_discount=hemat10.max_discount,
+            )
+            if use_promo
+            else 0
+        )
+        total = subtotal - discount
+
+        created_ts = now - timedelta(hours=52 - order_num)
+        expires_at = None
+        paid_at = None
+
+        if target_status == OrderStatus.PENDING_PAYMENT:
+            created_ts = now - timedelta(minutes=3)
+            expires_at = created_ts + timedelta(minutes=15)
+        elif target_status == OrderStatus.EXPIRED:
+            expires_at = created_ts + timedelta(minutes=15)
+        elif target_status in _PAID_OR_POST_PAID:
+            paid_at = created_ts + timedelta(minutes=2)
+
+        order = Order(
+            user_id=customer.id,
+            created_by=customer.id,
+            status=target_status,
+            subtotal=subtotal,
+            discount=discount,
+            total=total,
+            promo_id=hemat10.id if use_promo else None,
+            expires_at=expires_at,
+            paid_at=paid_at,
+            idempotency_key=idem_key,
+            created_at=created_ts,
+            updated_at=paid_at or created_ts,
+        )
+        db.add(order)
+        db.flush()
+
+        db.add(
+            OrderItem(
+                order_id=order.id,
+                product_id=product.id,
+                qty=qty,
+                unit_price=product.price,
+                created_at=created_ts,
+                updated_at=created_ts,
+            )
+        )
+        db.flush()
+
+        if target_status in _PAID_OR_POST_PAID:
+            assert paid_at is not None
+            if use_promo:
+                hemat10.used += 1
+                hemat10.updated_at = paid_at
+
+            if total > 0:
+                # Fund exact order total first so customer's spendable initial balance stays intact
+                _idempotent_demo_topup_in_tx(
+                    db,
+                    user_id=customer.id,
+                    amount=total,
+                    idem_key=f"demo-order-fund-{order_num:02d}",
+                    description=f"Historical demo funding for order {idem_key}",
+                )
+                debit_wallet_in_tx(
+                    db,
+                    user_id=customer.id,
+                    amount=total,
+                    ledger_type=LedgerType.PURCHASE,
+                    ref_type=LedgerRefType.ORDER,
+                    ref_id=order.id,
+                    description=f"Demo wallet payment for order {order.id}",
+                    now=paid_at,
+                )
+                pay_attempt = PaymentAttempt(
+                    purpose=PaymentPurpose.ORDER,
+                    order_id=order.id,
+                    user_id=customer.id,
+                    method_type=PaymentMethodType.WALLET,
+                    channel="WALLET",
+                    provider=PaymentProvider.FAKE,
+                    provider_ref=f"DEMO-PAY-{order_num:04d}",
+                    amount=total,
+                    fee=0,
+                    paid_amount=total,
+                    status=PaymentAttemptStatus.PAID,
+                    expires_at=None,
+                    paid_at=paid_at,
+                    idempotency_key=f"demo-pay-attempt-{order_num:02d}",
+                    request_payload={"order_id": str(order.id), "method": "WALLET"},
+                    response_payload={"gateway_mode": "success", "paid_amount": total},
+                    created_at=paid_at,
+                    updated_at=paid_at,
+                )
+                db.add(pay_attempt)
+                db.flush()
+
+                db.add(
+                    PaymentEvent(
+                        attempt_id=pay_attempt.id,
+                        provider=PaymentProvider.FAKE,
+                        provider_event_id=f"demo-evt-paid-{order_num:04d}",
+                        event_type="payment.paid",
+                        amount=total,
+                        raw_payload={"attempt_id": str(pay_attempt.id), "status": "PAID"},
+                        signature_valid=True,
+                        received_at=paid_at,
+                        processed_at=paid_at,
+                        processing_result="PROCESSED_PAID",
+                        created_at=paid_at,
+                    )
+                )
+
+            ensure_invoice_for_paid_order_in_tx(db, order=order, issued_at=paid_at)
+
+            if target_status in (
+                OrderStatus.REFUND_REQUESTED,
+                OrderStatus.REFUNDED,
+                OrderStatus.REFUND_REJECTED,
+            ):
+                req_ts = paid_at + timedelta(minutes=10)
+                decider = admin_user if total > 500_000 else cs_reviewer
+                if target_status == OrderStatus.REFUND_REQUESTED:
+                    rf_status = RefundStatus.REQUESTED
+                    decided_by = None
+                    decided_at = None
+                    decision_reason = None
+                elif target_status == OrderStatus.REFUNDED:
+                    rf_status = RefundStatus.APPROVED
+                    decided_by = decider.id
+                    decided_at = req_ts + timedelta(minutes=5)
+                    decision_reason = "Disetujui pada seed data demo."
+                else:
+                    rf_status = RefundStatus.REJECTED
+                    decided_by = decider.id
+                    decided_at = req_ts + timedelta(minutes=5)
+                    decision_reason = "Voucher sudah ditukarkan pelanggan."
+
+                refund = Refund(
+                    order_id=order.id,
+                    requested_by=customer.id,
+                    amount=total,
+                    reason=f"Pengajuan refund demo #{order_num:02d}",
+                    decision_reason=decision_reason,
+                    status=rf_status,
+                    refund_destination=RefundDestination.WALLET,
+                    decided_by=decided_by,
+                    decided_at=decided_at,
+                    created_at=req_ts,
+                    updated_at=decided_at or req_ts,
+                )
+                db.add(refund)
+                db.flush()
+
+                if target_status == OrderStatus.REFUNDED:
+                    assert decided_at is not None
+                    if use_promo and hemat10.used > 0:
+                        hemat10.used -= 1
+                    credit_wallet_in_tx(
+                        db,
+                        user_id=customer.id,
+                        amount=total,
+                        ledger_type=LedgerType.REFUND,
+                        ref_type=LedgerRefType.REFUND,
+                        ref_id=refund.id,
+                        description=f"Approved demo refund for order {order.id}",
+                        now=decided_at,
+                    )
+                    db.add(
+                        AuditLog(
+                            actor_id=decider.id,
+                            action="REFUND_APPROVE",
+                            entity_type="REFUND",
+                            entity_id=str(refund.id),
+                            before_payload={"status": "REQUESTED", "amount": total},
+                            after_payload={"status": "APPROVED", "amount": total},
+                            created_at=decided_at,
+                        )
+                    )
+                elif target_status == OrderStatus.REFUND_REJECTED:
+                    assert decided_at is not None
+                    db.add(
+                        AuditLog(
+                            actor_id=decider.id,
+                            action="REFUND_REJECT",
+                            entity_type="REFUND",
+                            entity_id=str(refund.id),
+                            before_payload={"status": "REQUESTED", "amount": total},
+                            after_payload={
+                                "status": "REJECTED",
+                                "decision_reason": decision_reason,
+                            },
+                            created_at=decided_at,
+                        )
+                    )
+
+        orders_created += 1
+
+    db.commit()
+
+    return {
+        "admins": int(
+            db.scalar(select(func.count(User.id)).where(User.role == UserRole.ADMIN)) or 0
+        ),
+        "cs_users": int(
+            db.scalar(select(func.count(User.id)).where(User.role == UserRole.CS)) or 0
+        ),
+        "customers": int(
+            db.scalar(select(func.count(User.id)).where(User.role == UserRole.CUSTOMER))
+            or 0
+        ),
+        "products": len(products),
+        "promos": len(promos),
+        "orders_created": orders_created,
+        "orders_total": int(db.scalar(select(func.count(Order.id))) or 0),
+    }
