@@ -43,3 +43,10 @@ audit copilot.md
 
 # Generated static HTML documentation
 docs-html/
+
+# QA Automation workspace (Stage B Playwright / Contract / k6 artifacts)
+tests/node_modules/
+tests/playwright-report/
+tests/test-results/
+tests/.auth/
+tests/.contract-venv/

@@ -50,7 +50,7 @@
 | **`IMP-09`** | Diskon `bps` `floor` & siklus order gratis `orders.total == 0` (lunas tanpa attempt/ledger, refund ditolak `422`) | `TC-PRM-001..002`, `TC-PRM-006`, `TC-INV-008`, `TC-RFD-008`, `TC-META-010` |
 | **`IMP-10`** | Kuota `promos.used` hanya naik saat `PAID`, kembali `-1` saat refund `APPROVED`, tidak kembali saat `REJECTED` | `TC-PRM-030..034`, `TC-RFD-026` |
 | **`IMP-11`** | Hierarki urutan row-lock global anti-deadlock (`Order -> Attempt/Refund -> Promo -> Wallet`) | `TC-WLT-028..029`, `TC-PAY-011`, `TC-PAY-023`, `TC-RFD-026..027` |
-| **`IMP-12`** | Imutabilitas bukti forensik `payment_events` (hanya `processed_at` & `processing_result` yang boleh di-update) | `TC-SYS-011..012` |
+| **`IMP-12`** | Imutabilitas bukti forensik `payment_events` (hanya `processed_at` & `processing_result` yang boleh di-update) | `TC-SYS-011..012` (`backend/tests/test_stage_b_defense_proofs.py` — `PASS`) |
 
 ---
 
@@ -58,9 +58,9 @@
 
 | Kode `FR` | Judul Kebutuhan Fungsional | TC-ID Terpetakan | Status |
 |---|---|---|---|
-| `FR-001` | Pemeriksaan Kesiapan Sistem & Database (`GET /health`) | `TC-SYS-001..002`, `TC-PERF-001` | `DESIGNED` |
-| `FR-002` | Identifikasi Versi Build (`GET /version`) | `TC-SYS-003` | `DESIGNED` |
-| `FR-003` | Pelacakan `X-Request-Id` & Amplop Error Seragam `{code, message, details}` | `TC-SYS-004..007`, `TC-SYS-013..014`, `TC-RBAC-021..022` | `DESIGNED` |
+| `FR-001` | Pemeriksaan Kesiapan Sistem & Database (`GET /health`) | `TC-SYS-001..002`, `TC-PERF-001` | `AUTOMATED_B4_1 (PASS)` |
+| `FR-002` | Identifikasi Versi Build (`GET /version`) | `TC-SYS-003` | `AUTOMATED_B4_1 (PASS)` |
+| `FR-003` | Pelacakan `X-Request-Id` & Amplop Error Seragam `{code, message, details}` | `TC-SYS-004..007`, `TC-SYS-013..014`, `TC-RBAC-021..022` | `AUTOMATED_B4_1 (PASS)` |
 | `FR-004` | Registrasi Akun Pelanggan (`POST /auth/register`) | `TC-AUT-001..008`, `TC-E2E-018` | `DESIGNED` |
 | `FR-005` | Login & Penguncian Akun Brute-Force (`POST /auth/login`) | `TC-AUT-009..018`, `TC-E2E-016` | `DESIGNED` |
 | `FR-006` | Rotasi Refresh Token & Deteksi Replay (`POST /auth/refresh`) | `TC-AUT-019..020`, `TC-AUT-025`, `TC-AUT-027`, `TC-AUT-029` | `DESIGNED` |
@@ -87,7 +87,7 @@
 | `FR-027` | Pencarian Direktori Customer untuk Staf (`GET /customers`) | `TC-ADM-001`, `TC-RBAC-009`, `TC-RBAC-013`, `TC-E2E-008` | `DESIGNED` |
 | `FR-028` | Manajemen Role & Status Pengguna oleh Admin (`GET/PATCH /admin/users*`) | `TC-ADM-002..009`, `TC-RBAC-008`, `TC-RBAC-010`, `TC-RBAC-017..018`, `TC-E2E-013` | `DESIGNED` |
 | `FR-029` | Pembacaan Jejak Audit Immutable (`GET /admin/audit-logs`) | `TC-SYS-010`, `TC-ADM-010..012`, `TC-RBAC-008`, `TC-RBAC-010`, `TC-E2E-013` | `DESIGNED` |
-| `FR-030` | Endpoint Determinisme Pengujian (`/test/*`) | `TC-RBAC-014..016`, `TC-META-001..004` | `DESIGNED` |
+| `FR-030` | Endpoint Determinisme Pengujian (`/test/*`) | `TC-RBAC-014..016`, `TC-META-001..004` | `AUTOMATED_B4_1 (PASS)` |
 | `FR-031` | Feature Flag Bug Injection (`BUG_*`) | `TC-META-003..012` | `DESIGNED` |
 | `FR-032` | Antarmuka Pengguna Multi-Role Next.js (`16` Rute + BFF `httpOnly` + `LSN-005` + Mobile + A11y) | `TC-RBAC-022`, `TC-E2E-001..024` | `DESIGNED` |
 

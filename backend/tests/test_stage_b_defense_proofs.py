@@ -1,0 +1,486 @@
+"""Stage B (Fase B4-1) Defense-in-Depth, DB Trigger Immutability, & 10x10 State Machine Proofs.
+
+Covers the Unit/DB-level test cases from `docs/TEST_CASES.md`:
+- `TC-SYS-002`: `GET /health` returns `503 SERVICE_UNAVAILABLE` envelope + `X-Request-Id` on DB outage.
+- `TC-SYS-007`: Unhandled exception fallback returns `500 INTERNAL_ERROR` without traceback leakage.
+- `TC-SYS-008` & `TC-SYS-009`: `trg_wallet_ledger_immutable` blocks SQL `UPDATE` and `DELETE`.
+- `TC-SYS-010`: `trg_audit_logs_immutable` blocks SQL `UPDATE` and `DELETE`.
+- `TC-SYS-011` & `TC-SYS-012`: `trg_payment_events_append_only` blocks `DELETE` & forensic-column mutation,
+  while selectively allowing `processed_at` and `processing_result` updates (`IMP-12`, `ADR-003`).
+- `TC-WLT-031`: `ck_wallets_balance_non_negative` rejects negative balance at PostgreSQL level.
+- `TC-PRM-037`: `ck_promos_used_within_quota` rejects `used > quota` and `used < 0`.
+- `TC-RFD-028`: `ck_refunds_decider_not_requester` (`BR-23`) & `ck_refunds_rejection_reason_required`.
+- `TC-ORD-041`: Exhaustive `10 x 10` (`100`-cell) parameterized `OrderStatus` transition proof (`Q10-D`).
+- `TC-RBAC-016` & `TC-META-004`: `APP_ENV in {"production", "demo"}` forces all `/test/*` to `404`
+  even with valid `X-Test-Secret` and forces all 8 `BugFlag` evaluations to `False` even when `BUG_*=true`.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Generator
+from datetime import datetime, timedelta, timezone
+import uuid
+
+from fastapi.testclient import TestClient
+import pytest
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
+from sqlalchemy.orm import Session
+
+from app.core.bug_flags import BugFlag, bug_flags, is_bug_enabled
+from app.core.config import DEFAULT_TEST_SECRET, get_settings
+from app.core.database import SessionLocal, get_db
+from app.core.errors import AppError
+from app.main import create_app
+from app.models import (
+    AuditLog,
+    DiscountType,
+    LedgerRefType,
+    LedgerType,
+    Order,
+    OrderStatus,
+    PaymentEvent,
+    PaymentProvider,
+    Promo,
+    Refund,
+    RefundDestination,
+    RefundStatus,
+    User,
+    UserRole,
+    UserStatus,
+    Wallet,
+    WalletLedger,
+)
+from app.services.order_state import (
+    ORDER_TRANSITIONS,
+    TransitionActor,
+    validate_order_transition,
+)
+
+
+@pytest.fixture
+def isolated_db() -> Generator[Session, None, None]:
+    """Provide a database session that always rolls back uncommitted test rows."""
+    session = SessionLocal()
+    try:
+        yield session
+    finally:
+        session.rollback()
+        session.close()
+
+
+def _make_user(
+    session: Session,
+    *,
+    role: UserRole = UserRole.CUSTOMER,
+) -> User:
+    user = User(
+        email=f"stageb.{uuid.uuid4().hex[:10]}@nusabill.test",
+        password_hash="argon2id$test-placeholder-hash",
+        full_name="Stage B Defense User",
+        role=role,
+        status=UserStatus.ACTIVE,
+    )
+    session.add(user)
+    session.flush()
+    return user
+
+
+# ---------------------------------------------------------------------------
+# TC-SYS-002 & TC-SYS-007 (503 DB Outage & 500 Unhandled Fallback Contract)
+# ---------------------------------------------------------------------------
+
+
+def test_tc_sys_002_health_returns_503_envelope_when_database_fails() -> None:
+    """TC-SYS-002: Simulated DB failure on GET /health yields 503 SERVICE_UNAVAILABLE + X-Request-Id."""
+    app = create_app()
+
+    class BrokenSession:
+        def execute(self, *_args: object, **_kwargs: object) -> None:
+            raise OperationalError("SELECT 1", {}, Exception("connection refused"))
+
+    def _broken_get_db() -> Generator[object, None, None]:
+        yield BrokenSession()
+
+    app.dependency_overrides[get_db] = _broken_get_db
+    with TestClient(app) as test_client:
+        res = test_client.get("/health", headers={"X-Request-Id": "health-db-down-01"})
+
+    assert res.status_code == 503
+    assert res.headers.get("X-Request-Id") == "health-db-down-01"
+    body = res.json()
+    assert sorted(body.keys()) == ["code", "details", "message"]
+    assert body["code"] == "SERVICE_UNAVAILABLE"
+    assert body["details"] == {"database": "unreachable"}
+
+
+def test_tc_sys_007_unhandled_exception_returns_500_internal_error_without_traceback() -> None:
+    """TC-SYS-007: Unexpected runtime error returns clean 500 INTERNAL_ERROR envelope."""
+    app = create_app()
+
+    @app.get("/_stage_b_boom")
+    def _boom() -> dict[str, str]:
+        raise RuntimeError("secret internal failure detail")
+
+    with TestClient(app, raise_server_exceptions=False) as test_client:
+        res = test_client.get("/_stage_b_boom", headers={"X-Request-Id": "boom-500-check"})
+
+    assert res.status_code == 500
+    assert res.headers.get("X-Request-Id") == "boom-500-check"
+    body = res.json()
+    assert sorted(body.keys()) == ["code", "details", "message"]
+    assert body["code"] == "INTERNAL_ERROR"
+    assert "secret internal failure detail" not in body["message"]
+    assert "Traceback" not in body["message"]
+
+
+def test_lsn_010_regression_nul_byte_in_json_and_query_returns_422_not_500() -> None:
+    """LSN-010 Regression (TC-SYS-014): NUL (0x00) characters in JSON or query params must return 422, never 500."""
+    with TestClient(create_app(), raise_server_exceptions=False) as client:
+        # 1. NUL character inside JSON string body on POST /auth/login (exact crash found by Schemathesis)
+        res_json = client.post(
+            "/auth/login",
+            json={"email": "nul\x00user@nusabill.test", "password": "Password123"},
+            headers={"X-Request-Id": "lsn-010-json-nul"},
+        )
+        assert res_json.status_code == 422, f"Expected 422, got {res_json.status_code}: {res_json.text}"
+        assert res_json.headers.get("X-Request-Id") == "lsn-010-json-nul"
+        body_json = res_json.json()
+        assert sorted(body_json.keys()) == ["code", "details", "message"]
+        assert body_json["code"] == "VALIDATION_ERROR"
+
+        # 2. URL-encoded NUL byte (%00) in query parameter on GET /products?q=%00
+        res_query = client.get(
+            "/products?q=paket%00data",
+            headers={"X-Request-Id": "lsn-010-query-nul"},
+        )
+        assert res_query.status_code == 422, f"Expected 422, got {res_query.status_code}: {res_query.text}"
+        assert res_query.headers.get("X-Request-Id") == "lsn-010-query-nul"
+        assert res_query.json()["code"] == "VALIDATION_ERROR"
+
+
+# ---------------------------------------------------------------------------
+# TC-SYS-008..012 (PostgreSQL Append-Only Triggers: ERRCODE 55000 & IMP-12)
+# ---------------------------------------------------------------------------
+
+
+def test_tc_sys_008_and_009_wallet_ledger_trigger_blocks_update_and_delete(
+    isolated_db: Session,
+) -> None:
+    """TC-SYS-008 & TC-SYS-009: trg_wallet_ledger_immutable rejects UPDATE and DELETE."""
+    user = _make_user(isolated_db)
+    wallet = Wallet(user_id=user.id, balance=50_000)
+    isolated_db.add(wallet)
+    isolated_db.flush()
+
+    entry = WalletLedger(
+        wallet_id=wallet.id,
+        type=LedgerType.TOPUP,
+        amount=50_000,
+        ref_type=LedgerRefType.PAYMENT_ATTEMPT,
+        ref_id=uuid.uuid4(),
+        description="Immutable ledger test",
+    )
+    isolated_db.add(entry)
+    isolated_db.flush()
+
+    sp_upd = isolated_db.begin_nested()
+    with pytest.raises(DBAPIError) as upd_exc:
+        isolated_db.execute(
+            text("UPDATE wallet_ledger SET amount = 999999 WHERE id = :id"),
+            {"id": entry.id},
+        )
+    sp_upd.rollback()
+    assert "55000" in str(upd_exc.value.orig) or "append-only" in str(upd_exc.value).lower()
+
+    sp_del = isolated_db.begin_nested()
+    with pytest.raises(DBAPIError) as del_exc:
+        isolated_db.execute(
+            text("DELETE FROM wallet_ledger WHERE id = :id"),
+            {"id": entry.id},
+        )
+    sp_del.rollback()
+    assert "55000" in str(del_exc.value.orig) or "append-only" in str(del_exc.value).lower()
+
+
+def test_tc_sys_010_audit_logs_trigger_blocks_update_and_delete(
+    isolated_db: Session,
+) -> None:
+    """TC-SYS-010: trg_audit_logs_immutable rejects UPDATE and DELETE."""
+    admin = _make_user(isolated_db, role=UserRole.ADMIN)
+    log = AuditLog(
+        actor_id=admin.id,
+        action="ADMIN_LOGIN",
+        entity_type="USER",
+        entity_id=str(admin.id),
+        before_payload=None,
+        after_payload={"ok": True},
+    )
+    isolated_db.add(log)
+    isolated_db.flush()
+
+    sp_upd = isolated_db.begin_nested()
+    with pytest.raises(DBAPIError):
+        isolated_db.execute(
+            text("UPDATE audit_logs SET action = 'TAMPERED' WHERE id = :id"),
+            {"id": log.id},
+        )
+    sp_upd.rollback()
+
+    sp_del = isolated_db.begin_nested()
+    with pytest.raises(DBAPIError):
+        isolated_db.execute(
+            text("DELETE FROM audit_logs WHERE id = :id"),
+            {"id": log.id},
+        )
+    sp_del.rollback()
+
+
+def test_tc_sys_011_and_012_payment_events_trigger_protects_forensics_but_allows_processing_fields(
+    isolated_db: Session,
+) -> None:
+    """TC-SYS-011 & TC-SYS-012: trg_payment_events_append_only enforces IMP-12."""
+    evt = PaymentEvent(
+        attempt_id=None,
+        provider=PaymentProvider.FAKE,
+        provider_event_id=f"evt-forensic-{uuid.uuid4().hex[:10]}",
+        event_type="payment.callback",
+        amount=25_000,
+        raw_payload={"status": "PAID"},
+        signature_valid=False,
+        processing_result="REJECTED_INVALID_SIGNATURE",
+    )
+    isolated_db.add(evt)
+    isolated_db.flush()
+
+    # TC-SYS-011a: DELETE rejected
+    sp_del = isolated_db.begin_nested()
+    with pytest.raises(DBAPIError):
+        isolated_db.execute(
+            text("DELETE FROM payment_events WHERE id = :id"),
+            {"id": evt.id},
+        )
+    sp_del.rollback()
+
+    # TC-SYS-011b: Mutating forensic column `signature_valid` or `raw_payload` rejected
+    sp_tamper = isolated_db.begin_nested()
+    with pytest.raises(DBAPIError):
+        isolated_db.execute(
+            text("UPDATE payment_events SET signature_valid = true WHERE id = :id"),
+            {"id": evt.id},
+        )
+    sp_tamper.rollback()
+
+    # TC-SYS-012: Updating ONLY `processed_at` and `processing_result` succeeds (ADR-003)
+    res = isolated_db.execute(
+        text(
+            "UPDATE payment_events "
+            "SET processed_at = :now, processing_result = 'REVIEWED_FORENSIC' "
+            "WHERE id = :id"
+        ),
+        {"now": datetime.now(timezone.utc), "id": evt.id},
+    )
+    assert res.rowcount == 1
+
+
+# ---------------------------------------------------------------------------
+# TC-WLT-031, TC-PRM-037, TC-RFD-028 (PostgreSQL CheckConstraints)
+# ---------------------------------------------------------------------------
+
+
+def test_tc_wlt_031_ck_wallets_balance_non_negative(isolated_db: Session) -> None:
+    """TC-WLT-031: ck_wallets_balance_non_negative blocks balance < 0 in PostgreSQL."""
+    user = _make_user(isolated_db)
+    wallet = Wallet(user_id=user.id, balance=0)
+    isolated_db.add(wallet)
+    isolated_db.flush()
+
+    sp = isolated_db.begin_nested()
+    with pytest.raises(IntegrityError):
+        isolated_db.execute(
+            text("UPDATE wallets SET balance = -1 WHERE id = :id"),
+            {"id": wallet.id},
+        )
+    sp.rollback()
+
+
+def test_tc_prm_037_ck_promos_used_within_quota(isolated_db: Session) -> None:
+    """TC-PRM-037: ck_promos_used_within_quota blocks used > quota and used < 0."""
+    now = datetime.now(timezone.utc)
+    promo = Promo(
+        code=f"CKPRM_{uuid.uuid4().hex[:8].upper()}",
+        discount_type=DiscountType.FIXED,
+        value=5_000,
+        min_spend=0,
+        quota=2,
+        used=0,
+        valid_from=now - timedelta(days=1),
+        valid_to=now + timedelta(days=1),
+        active=True,
+    )
+    isolated_db.add(promo)
+    isolated_db.flush()
+
+    sp_over = isolated_db.begin_nested()
+    with pytest.raises(IntegrityError):
+        isolated_db.execute(
+            text("UPDATE promos SET used = 3 WHERE id = :id"),
+            {"id": promo.id},
+        )
+    sp_over.rollback()
+
+    sp_neg = isolated_db.begin_nested()
+    with pytest.raises(IntegrityError):
+        isolated_db.execute(
+            text("UPDATE promos SET used = -1 WHERE id = :id"),
+            {"id": promo.id},
+        )
+    sp_neg.rollback()
+
+
+def test_tc_rfd_028_ck_refunds_sod_and_rejection_reason_constraints(
+    isolated_db: Session,
+) -> None:
+    """TC-RFD-028: DB constraints enforce decided_by != requested_by and mandatory decision_reason on REJECTED."""
+    cust = _make_user(isolated_db, role=UserRole.CUSTOMER)
+    cs1 = _make_user(isolated_db, role=UserRole.CS)
+    cs2 = _make_user(isolated_db, role=UserRole.CS)
+
+    order = Order(
+        user_id=cust.id,
+        created_by=cust.id,
+        status=OrderStatus.REFUND_REQUESTED,
+        subtotal=50_000,
+        discount=0,
+        total=50_000,
+        paid_at=datetime.now(timezone.utc),
+    )
+    isolated_db.add(order)
+    isolated_db.flush()
+
+    refund = Refund(
+        order_id=order.id,
+        requested_by=cs1.id,
+        amount=50_000,
+        reason="Customer asked CS1 for refund",
+        status=RefundStatus.REQUESTED,
+        refund_destination=RefundDestination.WALLET,
+    )
+    isolated_db.add(refund)
+    isolated_db.flush()
+
+    # 1. Self-decision violates ck_refunds_decider_not_requester (BR-23)
+    sp_sod = isolated_db.begin_nested()
+    with pytest.raises(IntegrityError):
+        isolated_db.execute(
+            text(
+                "UPDATE refunds SET status = 'APPROVED', decided_by = :same_actor, "
+                "decided_at = :now WHERE id = :id"
+            ),
+            {"same_actor": cs1.id, "now": datetime.now(timezone.utc), "id": refund.id},
+        )
+    sp_sod.rollback()
+
+    # 2. REJECTED without decision_reason violates ck_refunds_rejection_reason_required
+    sp_reason = isolated_db.begin_nested()
+    with pytest.raises(IntegrityError):
+        isolated_db.execute(
+            text(
+                "UPDATE refunds SET status = 'REJECTED', decided_by = :cs2, "
+                "decided_at = :now, decision_reason = NULL WHERE id = :id"
+            ),
+            {"cs2": cs2.id, "now": datetime.now(timezone.utc), "id": refund.id},
+        )
+    sp_reason.rollback()
+
+
+# ---------------------------------------------------------------------------
+# TC-ORD-041 (Exhaustive 10 x 10 = 100-Cell OrderStatus Matrix Proof, Q10-D)
+# ---------------------------------------------------------------------------
+
+ALL_STATUS_PAIRS = [
+    (from_st, to_st) for from_st in OrderStatus for to_st in OrderStatus
+]
+
+
+@pytest.mark.parametrize(("from_status", "to_status"), ALL_STATUS_PAIRS)
+def test_tc_ord_041_exhaustive_10x10_order_transition_matrix(
+    from_status: OrderStatus,
+    to_status: OrderStatus,
+) -> None:
+    """TC-ORD-041: Verify all 100 (from_status, to_status) pairs match ORDER_TRANSITIONS (11 valid, 89 invalid)."""
+    assert len(ORDER_TRANSITIONS) == 11
+    expected_rule = ORDER_TRANSITIONS.get((from_status, to_status))
+
+    if expected_rule is None:
+        for actor in TransitionActor:
+            with pytest.raises(AppError) as exc_info:
+                validate_order_transition(from_status, to_status, actor)
+            assert exc_info.value.status_code == 409
+            assert exc_info.value.code == "INVALID_STATE_TRANSITION"
+    else:
+        for actor in TransitionActor:
+            if actor in expected_rule.allowed_actors:
+                rule = validate_order_transition(from_status, to_status, actor)
+                assert rule.from_status == from_status
+                assert rule.to_status == to_status
+            else:
+                with pytest.raises(AppError) as exc_info:
+                    validate_order_transition(from_status, to_status, actor)
+                assert exc_info.value.status_code == 403
+                assert exc_info.value.code == "FORBIDDEN"
+
+
+# ---------------------------------------------------------------------------
+# TC-RBAC-016 & TC-META-004 (Hard-Off Guard for APP_ENV in {"production", "demo"})
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("locked_env", ["production", "demo"])
+def test_tc_rbac_016_and_meta_004_non_test_envs_block_all_test_hooks_and_force_bugs_false(
+    monkeypatch: pytest.MonkeyPatch,
+    locked_env: str,
+) -> None:
+    """TC-RBAC-016 & TC-META-004: In production & demo, /test/* returns 404 and all BUG_* evaluate False."""
+    strong_test_secret = "stage-b-strong-non-default-test-secret"
+    monkeypatch.setenv("APP_ENV", locked_env)
+    monkeypatch.setenv("JWT_SECRET", "stage-b-prod-jwt-secret-at-least-32-characters!")
+    monkeypatch.setenv("WEBHOOK_SECRET", "stage-b-prod-webhook-secret-value!")
+    monkeypatch.setenv("TEST_SECRET", strong_test_secret)
+    monkeypatch.setenv("CORS_ORIGINS", "https://nusabill.example.com")
+
+    for flag in BugFlag:
+        monkeypatch.setenv(flag.value, "true")
+
+    get_settings.cache_clear()
+    try:
+        # Even when all BUG_* env vars are "true" and runtime overrides are set, every flag must be False
+        bug_flags.update_overrides({flag: True for flag in BugFlag})
+        for flag in BugFlag:
+            assert is_bug_enabled(flag) is False, (
+                f"{flag.value} must be forced False when APP_ENV={locked_env}"
+            )
+
+        app = create_app()
+        headers = {"X-Test-Secret": strong_test_secret}
+        test_endpoints = [
+            ("POST", "/test/reset"),
+            ("POST", "/test/seed"),
+            ("POST", "/test/clock"),
+            ("POST", "/test/run-expiry"),
+            ("POST", "/test/payment-mode"),
+            ("GET", "/test/invariants"),
+            ("GET", "/test/bugs"),
+            ("POST", "/test/bugs"),
+        ]
+
+        with TestClient(app) as test_client:
+            for method, path in test_endpoints:
+                res = test_client.request(method, path, headers=headers, json={})
+                assert res.status_code == 404, (
+                    f"{method} {path} returned {res.status_code} instead of 404 in APP_ENV={locked_env}"
+                )
+                assert res.json()["code"] == "NOT_FOUND"
+    finally:
+        bug_flags.reset_runtime_overrides()
+        get_settings.cache_clear()

@@ -10,6 +10,8 @@
     "migrate": "docker compose exec backend alembic upgrade head",
     "seed": "docker compose exec backend python /scripts/seed.py",
     "test": "docker compose exec backend pytest -q",
-    "test:local": "python -c \"import sys; sys.path[:0]=['backend', 'backend/.pydeps']; import pytest; raise SystemExit(pytest.main(['backend/tests', '-q']))\""
+    "test:local": "python -c \"import sys; sys.path[:0]=['backend', 'backend/.pydeps']; import pytest; raise SystemExit(pytest.main(['backend/tests', '-q']))\"",
+    "test:api": "npm --prefix tests run test:api",
+    "test:contract": "docker run --rm --network nusabill_default -e API_BASE_URL=http://backend:8000 -v \"${PWD}:/work\" -w /work python:3.12-slim sh -c \"pip install --quiet --no-cache-dir --root-user-action=ignore -r tests/contract/requirements-contract.txt && python tests/contract/run_schemathesis.py\""
   }
 }

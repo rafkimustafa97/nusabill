@@ -1,0 +1,3 @@
+# Isolated contract-testing dependency for tests/contract/run_schemathesis.py (TC-SYS-014)
+schemathesis==3.39.12
+httpx==0.28.1

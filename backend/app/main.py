@@ -15,7 +15,7 @@ from app.api.test_hooks import router as test_hooks_router
 from app.api.wallet import router as wallet_router
 from app.core.config import get_settings
 from app.core.errors import register_exception_handlers
-from app.core.middleware import RequestIdMiddleware
+from app.core.middleware import NulByteGuardMiddleware, RequestIdMiddleware
 
 
 ALLOWED_CORS_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
@@ -41,6 +41,7 @@ def create_app() -> FastAPI:
         redoc_url="/redoc",
     )
 
+    application.add_middleware(NulByteGuardMiddleware)
     application.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
