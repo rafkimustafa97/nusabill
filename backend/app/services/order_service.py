@@ -7,6 +7,7 @@ from typing import Any
 import uuid
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.bug_flags import BugFlag, is_bug_enabled
@@ -188,6 +189,8 @@ def create_order(
         aggregated[item.product_id] = aggregated.get(item.product_id, 0) + item.qty
 
     if cleaned_key is not None:
+        # Serialize concurrent idempotent order creation per target owner (LSN-012 / BR-02)
+        db.scalar(select(User.id).where(User.id == owner_id).with_for_update())
         existing = db.scalar(
             select(Order)
             .options(selectinload(Order.items))
@@ -259,7 +262,38 @@ def create_order(
         updated_at=now,
     )
     db.add(order)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        if cleaned_key is not None:
+            winner = db.scalar(
+                select(Order)
+                .options(selectinload(Order.items))
+                .where(
+                    Order.user_id == owner_id,
+                    Order.idempotency_key == cleaned_key,
+                )
+            )
+            if winner is not None:
+                winner_sig = {
+                    "customer_id": str(winner.user_id),
+                    "as_draft": winner.status == OrderStatus.DRAFT and winner.expires_at is None,
+                    "items": [
+                        {"product_id": str(it.product_id), "qty": it.qty}
+                        for it in sorted(winner.items, key=lambda x: str(x.product_id))
+                    ],
+                }
+                incoming_sig = _canonical_create_signature(owner_id, payload.as_draft, aggregated)
+                if winner_sig != incoming_sig:
+                    raise AppError(
+                        code="IDEMPOTENCY_CONFLICT",
+                        message="Idempotency-Key was already used with a different order payload.",
+                        status_code=409,
+                        details={"idempotency_key": cleaned_key},
+                    ) from exc
+                return serialize_order(winner)
+        raise
 
     for pid, qty in aggregated.items():
         db.add(

@@ -145,3 +145,28 @@ Dokumen ini adalah catatan sejarah rekayasa (*engineering track record*) proyek 
   3. Verifikasi pasca-perbaikan lulus penuh: `pytest` **`193 passed`**, Playwright API **`11 passed`**, dan Schemathesis **`Fuzzed 41 business operations (300 generated cases), 0 HTTP 5xx, 100% error envelopes valid`**.
 - **Aturan Baru:** Seluruh API FastAPI yang bermuara ke PostgreSQL wajib menolak karakter NUL (`0x00` / `\u0000` / `%00`) di batas masuk ASGI sebagai `422 VALIDATION_ERROR`, dan fuzzer kontrak tidak boleh mem-filter `\u0000` pada body JSON agar ketahanan sanitasi terus teruji.
 - **Cara Mencegah:** Pertahankan `NulByteGuardMiddleware` di lapisan ASGI terluar setelah `RequestIdMiddleware` serta jalankan `tests/contract/run_schemathesis.py` sebagai bagian dari gerbang kontrak OpenAPI.
+
+---
+
+## LSN-011: Efek Saldo Seeding Order `REFUNDED` pada `/test/seed` Wajib Di-snapshot Sesudah Seeding
+- **Tanggal:** 2026-12-31
+- **Fase / Konteks:** Tahap B (`Fase B4-4`) — Eksekusi perdana `TC-ORD-031..033` (`tests/api/specs/05-orders-and-state-machine.spec.ts`)
+- **Temuan (Kejadian):** Asersi akhir `expect(wallet.balance).toBe(200_000)` pada `TC-ORD-031..033` gagal karena saldo aktual bernilai `250_000` (`200_000 + 50_000`).
+- **Akar Masalah:** Test membuat user dengan `initial_balance: 200_000`, lalu memanggil `POST /test/seed` untuk membuat 10 order di seluruh `OrderStatus` (termasuk `REFUNDED` senilai `Rp50.000`). Agar invarian `wallets.balance == SUM(wallet_ledger.amount)` (`BR-09`) tetap valid, `/test/seed` mendanai pembelian historis (`TOPUP +50.000` lalu `PURCHASE -50.000`) dan menambahkan entri pengembalian dana (`REFUND +50.000`), sehingga saldo pasca-seed menjadi `250.000` sebelum uji negatif dijalankan.
+- **Perbaikan yang Diterapkan & Bukti Verifikasi:** Mengambil snapshot `walletBefore` melalui `GET /me/wallet` tepat **setelah** `seedOrdersAcrossStatuses(...)` selesai dan sebelum 26 panggilan negatif `/pay`, `/submit`, `/cancel` dieksekusi, lalu memverifikasi `expect(walletAfter.balance).toBe(walletBefore.balance)` + `assertInvariantsOk`, serta menjalankan ulang seluruh suite `npm run test:api`.
+- **Aturan Baru:** Setiap test yang memeriksa ketiadaan mutasi saldo (*no-side-effect balance assertion*) setelah menggunakan `POST /test/seed` dengan status `REFUNDED` wajib mengambil baseline `walletBefore` sesudah panggilan `/test/seed` selesai (atau membaca `wallet_balance` dari respons `/test/seed`), bukan mengasumsikan `initial_balance` pra-seed.
+- **Cara Mencegah:** Selalu lakukan pembacaan state `before` tepat sesudah seluruh langkah *Arrange/Seed* tuntas dan tepat sebelum langkah *Act* dimulai.
+
+---
+
+## LSN-012: Balapan Paralel `POST /orders` Ber-`Idempotency-Key` Sama Memicu `500 IntegrityError` Akibat Ketiadaan Row Lock Pra-Insert
+- **Tanggal:** 2026-12-31
+- **Fase / Konteks:** Tahap B (`Fase B4-4`) — Eksekusi perdana `TC-ORD-014` (`tests/api/specs/05-orders-and-state-machine.spec.ts`)
+- **Temuan (Kejadian):** Saat `TC-ORD-014` menembakkan `4` request `POST /orders` secara paralel (`Promise.all`) untuk pelanggan yang sama dengan header `Idempotency-Key` dan payload identik, salah satu request kalah balapan dan mengembalikan **`500 INTERNAL_ERROR`** (`psycopg.errors.UniqueViolation: duplicate key value violates unique constraint "uq_orders_user_idempotency_key"`).
+- **Akar Masalah:** Berbeda dari `topup_wallet_instant` (yang mengunci row `Wallet` lebih dulu) dan `execute_order_wallet_payment` (yang mengunci row `Order` lebih dulu), `create_order()` pada `backend/app/services/order_service.py` mengecek `SELECT ... FROM orders WHERE user_id = owner_id AND idempotency_key = key` tanpa mengambil row lock apa pun dan tanpa menangani `IntegrityError` pada `INSERT`. Akibatnya terjadi jendela TOCTOU (*time-of-check to time-of-use*): seluruh worker konkuren membaca `existing is None` secara bersamaan, lalu worker ke-2..N menabrak constraint unik PostgreSQL.
+- **Perbaikan yang Diterapkan & Bukti Verifikasi:**
+  1. Menambahkan test regresi multithreaded `test_lsn_012_regression_parallel_create_order_same_idempotency_key_serializes_without_integrity_error` di `backend/tests/test_stage_b_defense_proofs.py` dan membuktikan kegagalannya (`UniqueViolation uq_orders_user_idempotency_key`) sebelum perubahan kode (`AGENTS.md` #9).
+  2. Memperbaiki `create_order()` di `backend/app/services/order_service.py` agar mengambil row lock `SELECT users.id ... FOR UPDATE` pada `owner_id` saat `cleaned_key is not None` sebelum memeriksa `existing` (ditambah fallback `except IntegrityError` pada `db.flush()` yang me-replay pemenang atau mengembalikan `409 IDEMPOTENCY_CONFLICT` sesuai `BR-02`), serta memperketat `TC-ORD-014` agar menuntut keempat respons paralel mengembalikan `201 Created` dengan `order.id` identik.
+  3. Memverifikasi seluruh suite `pytest` backend (`194 passed`) dan seluruh suite Playwright API `npm run test:api` (`111 passed`, `0 failed`).
+- **Aturan Baru:** Setiap endpoint *create* yang mendukung `Idempotency-Key` pada entitas yang belum ada (`INSERT`) wajib menserialisasi pemeriksaan `existing` di bawah row lock entitas induk (`User`/`Wallet` pemilik) DAN menyertakan fallback tangkapan `IntegrityError` pada constraint unik idempotensi agar balapan paralel selalu idempoten (`2xx` atau `409 IDEMPOTENCY_CONFLICT`) dan tidak pernah bocor sebagai `500`.
+- **Cara Mencegah:** Sertakan skenario *N-way parallel same-key race* (`Promise.all` / `Barrier`) pada setiap endpoint yang menerima header `Idempotency-Key`.

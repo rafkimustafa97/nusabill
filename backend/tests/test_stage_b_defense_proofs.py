@@ -484,3 +484,69 @@ def test_tc_rbac_016_and_meta_004_non_test_envs_block_all_test_hooks_and_force_b
     finally:
         bug_flags.reset_runtime_overrides()
         get_settings.cache_clear()
+
+
+# ---------------------------------------------------------------------------
+# LSN-012 Regression: Concurrent POST /orders with identical Idempotency-Key
+# ---------------------------------------------------------------------------
+
+
+def test_lsn_012_regression_parallel_create_order_same_idempotency_key_serializes_without_integrity_error() -> None:
+    """LSN-012 / TC-ORD-014: 4 concurrent create_order calls with same Idempotency-Key must all return the same order without IntegrityError."""
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    from sqlalchemy import delete, select
+
+    from app.models.catalog import Product
+    from app.models.order import OrderItem
+    from app.schemas.order import OrderCreateRequest, OrderItemInput
+    from app.services.order_service import create_order
+
+    setup_db = SessionLocal()
+    cust = _make_user(setup_db, role=UserRole.CUSTOMER)
+    product = setup_db.scalar(select(Product).where(Product.active.is_(True)).limit(1))
+    assert product is not None
+    product_id = product.id
+    cust_id = cust.id
+    setup_db.commit()
+    setup_db.close()
+
+    same_key = f"lsn012-race-{uuid.uuid4().hex[:12]}"
+    barrier = threading.Barrier(4)
+
+    def _worker() -> uuid.UUID:
+        worker_db = SessionLocal()
+        try:
+            actor = worker_db.get(User, cust_id)
+            assert actor is not None
+            payload = OrderCreateRequest(
+                items=[OrderItemInput(product_id=product_id, qty=1)],
+                as_draft=False,
+            )
+            barrier.wait(timeout=5.0)
+            res = create_order(worker_db, actor, payload, idempotency_key=same_key)
+            return res.id
+        finally:
+            worker_db.close()
+
+    try:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            order_ids = list(pool.map(lambda _: _worker(), range(4)))
+
+        assert len(set(order_ids)) == 1
+    finally:
+        cleanup_db = SessionLocal()
+        try:
+            created_orders = list(
+                cleanup_db.scalars(select(Order.id).where(Order.user_id == cust_id)).all()
+            )
+            if created_orders:
+                cleanup_db.execute(
+                    delete(OrderItem).where(OrderItem.order_id.in_(created_orders))
+                )
+                cleanup_db.execute(delete(Order).where(Order.id.in_(created_orders)))
+            cleanup_db.execute(delete(User).where(User.id == cust_id))
+            cleanup_db.commit()
+        finally:
+            cleanup_db.close()
