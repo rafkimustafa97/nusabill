@@ -16,7 +16,7 @@
 | **`BR-05`** | Refund hanya dari `PAID`/`COMPLETED`, `<= 7 hari` inklusif (`604.800s` -> `422 REFUND_WINDOW_EXPIRED`), maks 1 refund/order (`REFUND_REJECTED` final), sebesar `orders.total` (`> 0`). | `P0` | `TC-ORD-024..025`, `TC-ORD-034..035`, `TC-RFD-001..014`, `TC-E2E-009` | `API`, `E2E` | `tests/api/refund-request.spec.ts`, `tests/e2e/refund-flow.spec.ts` | `DESIGNED` (`B4–B5`) |
 | **`BR-06`** | `CS` hanya boleh meng-`approve` refund `<= Rp500.000` (`> Rp500.000` -> `403 REFUND_LIMIT_EXCEEDED`); di atas itu hanya `ADMIN` (`CS` bebas `reject`). | `P0` | `TC-RFD-016..019`, `TC-E2E-009..010`, `TC-META-009` | `API`, `E2E`, `CI Gate` | `tests/api/refund-decision.spec.ts`, `tests/e2e/refund-flow.spec.ts` | `DESIGNED` (`B4–B5`) |
 | **`BR-07`** | `CUSTOMER` tidak dapat mengakses resource milik customer lain (by-ID -> `404 NOT_FOUND`; filter koleksi -> `403 FORBIDDEN`). | `P0` | `TC-ORD-016`, `TC-INV-003`, `TC-RFD-010`, `TC-RFD-012`, `TC-RBAC-002..005`, `TC-E2E-007`, `TC-META-008` | `API`, `E2E`, `CI Gate` | `tests/api/authz-matrix.spec.ts`, `tests/e2e/rbac-idor.spec.ts` | `DESIGNED` (`B4–B5`) |
-| **`BR-08`** | `5` kali login gagal berturut-turut mengunci akun selama `15 menit` (`423 AUTH_LOCKED`); login berhasil / habis masa kunci mereset hitungan. | `P0` | `TC-AUT-013..018`, `TC-ADM-005`, `TC-E2E-016` | `API`, `E2E` | `tests/api/auth.spec.ts`, `tests/e2e/auth-session.spec.ts` | `DESIGNED` (`B4–B5`) |
+| **`BR-08`** | `5` kali login gagal berturut-turut mengunci akun selama `15 menit` (`423 AUTH_LOCKED`); login berhasil / habis masa kunci mereset hitungan. | `P0` | `TC-AUT-013..018`, `TC-ADM-005`, `TC-E2E-016` | `API`, `E2E` | `tests/api/specs/02-auth-register-login.spec.ts`, `tests/api/specs/02-auth-clock-ttl.serial.spec.ts` | `AUTOMATED_API (PASS)` (`E2E B5`) |
 | **`BR-09`** | Setiap perubahan saldo menulis baris `wallet_ledger` append-only dalam transaksi yang sama; `wallets.balance == SUM(wallet_ledger.amount)`. | `P0` | `TC-SYS-008..009`, `TC-WLT-003..007`, `TC-WLT-025..033`, `TC-ORD-052`, `TC-META-001`, `TC-PERF-002`, `TC-PERF-004` | `API`, `Unit/DB`, `k6` | `tests/api/wallet-concurrency.spec.ts`, `backend/tests/test_db_immutability.py`, `tests/k6/*.js` | `DESIGNED` (`B4, B6`) |
 | **`BR-10`** | Login Admin, CRUD produk/promo, perubahan user, late callback, dan keputusan refund dicatat ke `audit_logs` append-only. | `P1` | `TC-SYS-010`, `TC-AUT-010`, `TC-CAT-017`, `TC-CAT-022`, `TC-CAT-024`, `TC-PRM-014`, `TC-PAY-021`, `TC-RFD-016`, `TC-RFD-019`, `TC-ADM-004`, `TC-ADM-010..012`, `TC-E2E-013` | `API`, `Unit/DB`, `E2E` | `tests/api/admin-audit.spec.ts`, `tests/e2e/admin-management.spec.ts` | `DESIGNED` (`B4–B5`) |
 | **`BR-11`** | Satu event webhook provider hanya diproses satu kali berdasarkan `(provider, provider_event_id)` (`duplicate: true`). | `P0` | `TC-PAY-013`, `TC-PAY-017` | `API` | `tests/api/payment-webhook.spec.ts` | `DESIGNED` (`B4`) |
@@ -39,9 +39,9 @@
 
 | ID Aturan | Ringkasan Aturan Implisit & Pertahanan Kode | TC-ID Terpetakan |
 |---|---|---|
-| **`IMP-01`** | Normalisasi email `strip().lower()` & kebijakan password `8..128` char wajib huruf + angka | `TC-AUT-002`, `TC-AUT-004..006`, `TC-AUT-023` |
-| **`IMP-02`** | Anti-enumerasi email *constant-time* `verify_dummy_password()` (`401 AUTH_INVALID_CREDENTIALS` identik) | `TC-AUT-011` |
-| **`IMP-03`** | Deteksi pencurian/replay refresh token (`replaced_by_id != null`) mencabut seluruh sesi user | `TC-AUT-020` |
+| **`IMP-01`** | Normalisasi email `strip().lower()` & kebijakan password `8..128` char wajib huruf + angka | `TC-AUT-002`, `TC-AUT-004..006`, `TC-AUT-023` (`02-auth-register-login.spec.ts` — `PASS`) |
+| **`IMP-02`** | Anti-enumerasi email *constant-time* `verify_dummy_password()` (`401 AUTH_INVALID_CREDENTIALS` identik) | `TC-AUT-011` (`02-auth-register-login.spec.ts` — `PASS`) |
+| **`IMP-03`** | Deteksi pencurian/replay refresh token (`replaced_by_id != null`) mencabut seluruh sesi user | `TC-AUT-020` (`02-auth-register-login.spec.ts` — `PASS`) |
 | **`IMP-04`** | Pencabutan sesi saat ganti sandi/`SUSPENDED` & reset lockout saat re-aktivasi `SUSPENDED -> ACTIVE` | `TC-AUT-022`, `TC-AUT-027`, `TC-RBAC-017..018`, `TC-ADM-005`, `TC-E2E-017` |
 | **`IMP-05`** | Larangan self-demotion & self-suspension `ADMIN` (`ADR-013`, boleh kelola `ADMIN` lain) | `TC-ADM-002..004` |
 | **`IMP-06`** | Pengabaian `unit_price`/`price` dari klien, snapshot harga historis, & penggabungan `product_id` duplikat | `TC-CAT-023`, `TC-ORD-003..004` |
@@ -61,15 +61,15 @@
 | `FR-001` | Pemeriksaan Kesiapan Sistem & Database (`GET /health`) | `TC-SYS-001..002`, `TC-PERF-001` | `AUTOMATED_B4_1 (PASS)` |
 | `FR-002` | Identifikasi Versi Build (`GET /version`) | `TC-SYS-003` | `AUTOMATED_B4_1 (PASS)` |
 | `FR-003` | Pelacakan `X-Request-Id` & Amplop Error Seragam `{code, message, details}` | `TC-SYS-004..007`, `TC-SYS-013..014`, `TC-RBAC-021..022` | `AUTOMATED_B4_1 (PASS)` |
-| `FR-004` | Registrasi Akun Pelanggan (`POST /auth/register`) | `TC-AUT-001..008`, `TC-E2E-018` | `DESIGNED` |
-| `FR-005` | Login & Penguncian Akun Brute-Force (`POST /auth/login`) | `TC-AUT-009..018`, `TC-E2E-016` | `DESIGNED` |
-| `FR-006` | Rotasi Refresh Token & Deteksi Replay (`POST /auth/refresh`) | `TC-AUT-019..020`, `TC-AUT-025`, `TC-AUT-027`, `TC-AUT-029` | `DESIGNED` |
-| `FR-007` | Logout & Pencabutan Sesi (`POST /auth/logout`) | `TC-AUT-021`, `TC-E2E-015`, `TC-E2E-017` | `DESIGNED` |
-| `FR-008` | Penggantian Password (`POST /auth/change-password`) | `TC-AUT-022..023`, `TC-E2E-017` | `DESIGNED` |
-| `FR-009` | Pembacaan Profil & Penegakan RBAC (`GET /me`, `require_role`) | `TC-AUT-024`, `TC-AUT-026`, `TC-AUT-028`, `TC-AUT-030`, `TC-RBAC-001..022` | `DESIGNED` |
-| `FR-010` | Penjelajahan, Pencarian, Filter, & Sort Katalog (`GET /products`) | `TC-CAT-001..002`, `TC-CAT-005..016`, `TC-E2E-019`, `TC-PERF-001..003`, `TC-PERF-005` | `DESIGNED` |
-| `FR-011` | Pembacaan Detail Produk (`GET /products/{id}`) | `TC-CAT-003..004`, `TC-E2E-021` | `DESIGNED` |
-| `FR-012` | Pengelolaan Produk oleh Admin (`POST`, `PUT`, `DELETE /admin/products*`) | `TC-CAT-017..029`, `TC-RBAC-006`, `TC-E2E-012` | `DESIGNED` |
+| `FR-004` | Registrasi Akun Pelanggan (`POST /auth/register`) | `TC-AUT-001..008`, `TC-E2E-018` | `AUTOMATED_B4_2 (PASS)` |
+| `FR-005` | Login & Penguncian Akun Brute-Force (`POST /auth/login`) | `TC-AUT-009..018`, `TC-E2E-016` | `AUTOMATED_B4_2 (PASS)` |
+| `FR-006` | Rotasi Refresh Token & Deteksi Replay (`POST /auth/refresh`) | `TC-AUT-019..020`, `TC-AUT-025`, `TC-AUT-027`, `TC-AUT-029` | `AUTOMATED_B4_2 (PASS)` |
+| `FR-007` | Logout & Pencabutan Sesi (`POST /auth/logout`) | `TC-AUT-021`, `TC-E2E-015`, `TC-E2E-017` | `AUTOMATED_B4_2 (PASS)` |
+| `FR-008` | Penggantian Password (`POST /auth/change-password`) | `TC-AUT-022..023`, `TC-E2E-017` | `AUTOMATED_B4_2 (PASS)` |
+| `FR-009` | Pembacaan Profil & Penegakan RBAC (`GET /me`, `require_role`) | `TC-AUT-024`, `TC-AUT-026`, `TC-AUT-028`, `TC-AUT-030`, `TC-RBAC-001..022` | `AUTOMATED_B4_2 (PARTIAL)` |
+| `FR-010` | Penjelajahan, Pencarian, Filter, & Sort Katalog (`GET /products`) | `TC-CAT-001..002`, `TC-CAT-005..016`, `TC-E2E-019`, `TC-PERF-001..003`, `TC-PERF-005` | `AUTOMATED_B4_2 (PASS)` |
+| `FR-011` | Pembacaan Detail Produk (`GET /products/{id}`) | `TC-CAT-003..004`, `TC-E2E-021` | `AUTOMATED_B4_2 (PASS)` |
+| `FR-012` | Pengelolaan Produk oleh Admin (`POST`, `PUT`, `DELETE /admin/products*`) | `TC-CAT-017..029`, `TC-RBAC-006`, `TC-E2E-012` | `AUTOMATED_B4_2 (PASS)` |
 | `FR-013` | Pembacaan Saldo & Mutasi Wallet (`GET /me/wallet`, `GET /me/ledger`) | `TC-WLT-001`, `TC-WLT-013..014`, `TC-WLT-030`, `TC-RBAC-011..012`, `TC-E2E-020` | `DESIGNED` |
 | `FR-014` | Top-Up Saldo Instan & Batas Transaksi/Harian (`POST /wallet/topup`) | `TC-WLT-002..012`, `TC-WLT-015..023`, `TC-E2E-001` | `DESIGNED` |
 | `FR-015` | Penguncian Baris Debit Anti-Saldo Negatif | `TC-WLT-024..033`, `TC-E2E-004`, `TC-PERF-004`, `TC-META-006` | `DESIGNED` |

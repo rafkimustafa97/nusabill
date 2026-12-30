@@ -26,7 +26,7 @@ Dokumen ini merinci seluruh **`14` tabel PostgreSQL 16** NusaBill beserta kolom,
 | `id` | `UUID` | NOT NULL | `PK` |
 | `email` | `VARCHAR` | NOT NULL | `UNIQUE (lower(email))` (`uq_users_email_lower`); dinormalisasi `strip().lower()` |
 | `password_hash` | `VARCHAR` | NOT NULL | Hash Argon2id; input password Pydantic: `8..128` karakter, **wajib minimal 1 huruf dan 1 angka** (`IMP-01`) |
-| `full_name` | `VARCHAR` | NOT NULL | Nama lengkap non-kosong setelah `strip()` (`1..120` karakter) |
+| `full_name` | `VARCHAR` | NOT NULL | Nama lengkap non-kosong setelah `strip()` (`1..150` karakter) |
 | `role` | `user_role_enum` | NOT NULL | `'CUSTOMER'`, `'CS'`, `'ADMIN'` |
 | `status` | `user_status_enum` | NOT NULL | `'ACTIVE'`, `'SUSPENDED'` |
 | `failed_login_count` | `INTEGER` | NOT NULL | Default `0`; `CHECK ck_users_failed_login_non_negative (failed_login_count >= 0)` |
