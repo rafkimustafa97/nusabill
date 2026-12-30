@@ -1,65 +1,59 @@
-# Catatan Risiko Teknis Pengembang (RISK_NOTES) — NusaBill (Tahap A)
+# Catatan Risiko Teknis Pengembang (`docs/RISK_NOTES.md`)
 
-Dokumen ini merangkum masukan teknis dari sisi pengembang mengenai area kode, transaksi database, perhitungan finansial, dan batas integrasi yang secara struktural memiliki kompleksitas atau potensi kegagalan paling sensitif di NusaBill.
-
-> **Batasan Dokumen:** Sesuai protokol serah-terima Fase 14, dokumen ini **hanya memberikan konteks risiko teknis dari perspektif implementasi** dan sengaja **tidak menetapkan peringkat prioritas pengujian (P0/P1/P2)** maupun daftar test case — penentuan prioritas dan strategi uji merupakan wewenang penuh QA Engineer pada Tahap B.
+Dokumen ini merangkum masukan teknis dari perspektif implementasi mengenai titik kode, penguncian transaksi database, aritmetika integer, serta batas waktu dan otorisasi yang paling sensitif di NusaBill. *(Penentuan peringkat prioritas `P0`–`P3` dan strategi cakupan uji ditetapkan di [`docs/TEST_STRATEGY.md`](./TEST_STRATEGY.md)).*
 
 ---
 
-## 1. Konkurensi Transaksi Finansial & Urutan Penguncian Baris (`FOR UPDATE`)
+## 1. Konkurensi Saldo, Kuota Promo, & Hierarki Row-Lock (`Order -> Attempt/Refund -> Promo -> Wallet`)
 
-- **Konteks Implementasi:**
-  - Mutasi saldo (`wallet_service.py`), finalisasi pembayaran (`payment_service.py`), pemakaian kuota promo (`promo_service.py`), dan persetujuan refund (`refund_service.py`) mengandalkan row-level lock PostgreSQL (`SELECT ... FOR UPDATE`) dalam satu transaksi DB.
-  - Saat sebuah order berpromo dibayar, transaksi memegang beberapa kunci baris secara berurutan (`orders` -> `payment_attempts` -> `promos` -> `wallets`), lalu menyisipkan baris ke `wallet_ledger`, `invoices`, dan `audit_logs`.
+- **Konteks Kode:**
+  - Mutasi finansial mengandalkan `SELECT ... FOR UPDATE` dengan urutan searah `Order -> PaymentAttempt / Refund -> Promo -> Wallet` (`IMP-11`) untuk mencegah *deadlock* dan *lost update*.
 - **Titik Sensitif:**
-  - Dua permintaan pembayaran atau top-up/debit paralel pada wallet yang sama berpotensi memicu *lost update* atau saldo tidak sinkron dengan `SUM(wallet_ledger.amount)` bila penguncian baris dilewati (sebagaimana disimulasikan saat flag `BUG_DOUBLE_SPEND_WITHOUT_LOCK` aktif).
-  - Balapan kuota terakhir promo (mis. `FLASH50` dengan `max_uses = 2` diperebutkan oleh `> 2` pembayaran simultan): validasi awal saat `apply-promo` dan `submit` bersifat *optimistic check*, sedangkan gerbang penentu sebenarnya adalah penguncian baris `promos` saat transisi ke `PAID`.
-  - Urutan pengambilan lock antar endpoint yang bersinggungan (mis. `POST /orders/{id}/cancel` yang berpacu dengan `POST /payments/callback` pada order yang sama) sensitif terhadap *race condition* status akhir order vs status `payment_attempts`.
+  - Balapan dua atau lebih pembayaran paralel pada akun `CUSTOMER` yang saldonya hanya cukup untuk satu pesanan (`BR-01`, `BR-09`; disimulasikan oleh `BUG_NEGATIVE_BALANCE`).
+  - Balapan beberapa order `PENDING_PAYMENT` yang sama-sama sudah memasang promo berkuota sisa tipis lalu menembak `POST /orders/{id}/pay` bersamaan (`ck_promos_used_within_quota`).
+  - Klik ganda paralel pada `POST /orders/{id}/pay`, `POST /wallet/topup`, `POST /orders/{id}/refund`, atau `POST /refunds/{id}/approve` yang menguji kerja sama antara row lock dan constraint `UNIQUE` PostgreSQL tanpa pernah melempar `500 INTERNAL_ERROR`.
+  - Penomoran faktur `NB-YYYYMM-XXXXXX` di bawah pembayaran paralel dalam bulan UTC yang sama (dijaga oleh `pg_advisory_xact_lock`).
 
-## 2. Aritmetika Integer Rupiah, Pembulatan `bps`, & Kasus `order.total == 0`
+## 2. Aritmetika Diskon `bps` Pembulatan `floor`, Order Gratis `Rp0`, & Pengembalian Kuota Refund
 
-- **Konteks Implementasi:**
-  - Perhitungan diskon persen memakai pembagian integer `floor` (`(subtotal * value) // 10_000`), dibatasi `max_discount`, dan diklem agar tidak melebihi `subtotal`.
+- **Konteks Kode:**
+  - Diskon `PERCENT` memakai pembagian integer ke bawah `(subtotal * value) // 10000` (`SPEC.md` §5, disasar `BUG_WRONG_ROUNDING`), dibatasi `max_discount` bila tidak null, dan tidak melebihi `subtotal`.
 - **Titik Sensitif:**
-  - Nilai `subtotal` yang tidak habis dibagi `10.000` (atau kombinasi `bps` ganjil) menghasilkan sisa pecahan Rupiah yang sensitif terhadap perbedaan antara pembulatan `floor` vs `round`/`ceil` (area yang disasar `BUG_PROMO_ROUNDING_CEIL`).
-  - **Jalur Khusus Order Gratis (`total == 0`):** Jika promo `FIXED` bernilai `>= subtotal` atau promo `PERCENT` bernilai `10000` bps (`100%`) tanpa plafon `max_discount`, maka `order.total` menjadi `0`. Pada jalur ini:
-    1. Pembayaran tetap menerbitkan `invoices` (`total = 0`) dan menaikkan `promos.used_count`, **tetapi tidak menulis baris `wallet_ledger`** karena constraint `ck_wallet_ledger_amount_non_zero (amount <> 0)` melarang mutasi Rp 0.
-    2. Pengajuan refund pada order `total == 0` ditolak (`409 INVALID_STATE_TRANSITION`) karena `ck_refunds_amount_positive (amount > 0)`.
+  - Kombinasi `subtotal × value` yang tidak habis dibagi `10000` (sisa pecahan `.01` s/d `.99` Rupiah).
+  - **Jalur Khusus `orders.total == 0` (`IMP-09`):** Ketika diskon sama dengan `subtotal`, `POST /orders/{id}/pay` tetap melunasi order ke `PAID`, menaikkan `promos.used += 1`, dan menerbitkan `Invoice` `Rp0`, **tanpa** membuat baris `payment_attempts` atau `wallet_ledger` (karena `ck_payment_attempts_amount_gt_fee` dan `ck_wallet_ledger_type_amount_sign` melarang nominal `0`), serta menolak pengajuan refund atas order `Rp0` (`422 VALIDATION_ERROR`).
+  - **Siklus Kuota Promo Saat Refund (`IMP-10`):** `promos.used` dikurangi `1` saat refund `APPROVED`, tetapi **tidak** dikurangi saat refund `REJECTED` atau saat promo diganti/dihapus sebelum `PAID`.
 
-## 3. Idempotensi Lintas Tiga Endpoint & Penanganan Webhook Asinkron
+## 3. Idempotensi Fingerprint Payload, Webhook HMAC Forensik, & Penyelesaian Asinkron (`delayed-callback`)
 
-- **Konteks Implementasi:**
-  - NusaBill menerapkan idempotensi dengan kontrak header yang berbeda di tiga titik: **opsional** pada `POST /wallet/topup` (cakupan per `wallet_id`) dan `POST /orders` (cakupan per `customer_id`), serta **wajib** pada `POST /orders/{id}/pay` (unik global pada `payment_attempts.idempotency_key`).
-  - Selain itu, `POST /payments/callback` menduplikasi event berdasarkan `payment_events.event_id` serta status `payment_attempts`.
+- **Konteks Kode:**
+  - `BR-02` mencocokkan `(user_id, idempotency_key)` sekaligus fingerprint kanonis payload (`order_id` + `note` pada `/pay`, `amount` pada `/topup`, komposisi item pada `/orders`).
+  - Pada `POST /payments/callback`, signature HMAC-SHA256 dihitung atas `raw_body`; bila gagal (`401 WEBHOOK_SIGNATURE_INVALID`), baris `payment_events(signature_valid=false)` **tetap wajib di-commit** secara forensik (`BR-13`).
 - **Titik Sensitif:**
-  - Penggunaan ulang `Idempotency-Key` yang sama dengan payload berbeda (nominal top-up berbeda, daftar item order berbeda, atau `order_id` pembayaran berbeda) harus dibedakan secara tegas dari retry jaringan yang sah (`409 IDEMPOTENCY_CONFLICT` vs replay `200`/`201`).
-  - Pada mode gateway `TIMEOUT` atau `DELAYED`, `POST /orders/{id}/pay` mengembalikan `200 OK` sementara status order masih `PENDING_PAYMENT` dan saldo belum terpotong. Jika sebelum callback `PAID` datang terjadi perubahan eksternal (mis. saldo pelanggan dipakai untuk order lain hingga kurang, kuota promo habis oleh order lain, atau order dibatalkan), finalisasi di dalam `POST /payments/callback` harus menangani kegagalan pasca-inisiasi tanpa meninggalkan invoice yatim atau debit tanpa status `PAID`.
-  - Verifikasi HMAC-SHA256 pada `POST /payments/callback` dihitung atas **raw request bytes** (`await request.body()`), sehingga perbedaan serialisasi spasi/urutan key JSON antara pengirim dan penghitung signature akan langsung menggagalkan verifikasi (`401 WEBHOOK_SIGNATURE_INVALID`).
+  - Perbedaan perilaku retry key sama dengan payload identik (`200` idempoten tanpa debit kedua; disasar `BUG_DOUBLE_CHARGE`) vs key sama dengan `note`/`order_id` berbeda (`409 IDEMPOTENCY_CONFLICT`) vs key baru pada order yang masih punya attempt `PENDING` (`BR-16`: attempt `PENDING` lama otomatis dibatalkan ke `CANCELLED`).
+  - Pada mode `delayed-callback`, kondisi dapat berubah di antara inisiasi `PENDING` dan kedatangan webhook `PAID`: saldo pelanggan terpakai untuk order lain (`INSUFFICIENT_BALANCE`), kuota promo habis, atau order sudah telanjur `CANCELLED`/`EXPIRED` (`BR-15`: mencatat `AuditLog(LATE_CALLBACK_ON_EXPIRED_ORDER)` tanpa melunasi order).
+  - Kedatangan event webhook duplikat (`provider_event_id` sama -> `duplicate: true`, `BR-11`) atau event basi berstatus `PENDING`/`FAILED` setelah attempt `PAID` (`IGNORED_TERMINAL_PAID`, `BR-12`).
 
-## 4. Batas Waktu Inklusif vs Eksklusif & Interaksi Jam Virtual (`ClockService`)
+## 4. Lima Batas Waktu Berbeda Operator (`<` vs `<=`) & Efek Geser `/test/clock` terhadap JWT
 
-- **Konteks Implementasi:**
-  - Tiga aturan waktu bisnis memiliki operator perbandingan batas yang tidak seragam di `SPEC.md`:
-    1. **Periode Promo (`BR-11`):** Inklusif di kedua ujung (`valid_from <= now <= valid_until`).
-    2. **Kedaluwarsa Pembayaran Order (`BR-08`):** Tepat pada `now == expires_at` (`submitted_at + 30 menit`), order sudah dianggap **kedaluwarsa** (`expires_at <= now` -> `409 ORDER_EXPIRED`).
-    3. **Jendela Pengajuan Refund (`BR-19`):** Tepat pada `now - paid_at == 7 hari` (`604.800` detik), pengajuan refund **masih sah** (inklusif `<= 7 hari`; ditolak hanya bila `> 7 hari`).
-    4. **Batas Akumulasi Top-Up Harian (`BR-04`):** Direset berdasarkan pergantian hari kalender UTC (`00:00:00Z`), bukan jendela bergulir (*rolling 24 hours*).
+- **Konteks Kode:**
+  1. **Lockout Login `5x` Gagal (`BR-08`):** Terkunci selama `clock.now() < locked_until` (`15 menit` / `900s` -> `423 AUTH_LOCKED`); tepat pada `now >= locked_until` kunci terbuka kembali.
+  2. **Kedaluwarsa Order `PENDING_PAYMENT` (`BR-04`):** Sah dibayar/dibatalkan hanya saat `clock.now() < expires_at` (`899s`); tepat pada `clock.now() >= expires_at` (`900s` / `15 menit`) order berubah ke `EXPIRED` dan aksi ditolak `409 INVALID_STATE_TRANSITION`.
+  3. **Masa Berlaku Promo (`BR-03`):** Inklusif di kedua batas (`valid_from <= clock.now() <= valid_to`; di luar itu `422 PROMO_EXPIRED`, disasar `BUG_PROMO_EXPIRED_OK`).
+  4. **Jendela Pengajuan Refund (`BR-05`):** Inklusif `clock.now() - paid_at <= 7 hari` (`604.800` detik masih `201`; `604.801` detik ditolak `422 REFUND_WINDOW_EXPIRED`).
+  5. **Akumulasi Top-Up Harian (`BR-18`):** Dibatasi `Rp20.000.000` per **hari kalender UTC** (`00:00:00Z`..`23:59:59Z`), bukan *rolling 24 jam*.
 - **Titik Sensitif:**
-  - Kesalahan satu detik atau operator `<` vs `<=` (*off-by-one*) di tepat titik batas hanya terlihat bila waktu dikontrol secara presisi (mis. via `POST /test/clock`).
+  - Karena JWT Access Token juga berumur `15 menit` (`900` detik) terhadap `clock.now()`, setiap skenario uji yang memajukan `/test/clock` sejauh `>= 900` detik harus memperbarui token (`refresh` atau `login` ulang) sebelum memanggil endpoint terautentikasi.
 
-## 5. Pemisahan Peran (RBAC), Anti-IDOR (`BR-07`), & Segregation of Duties (`BR-23`)
+## 5. Isolasi Anti-IDOR (`404` vs `403`), Plafon Refund CS (`BR-06`), & Segregation of Duties (`BR-23`)
 
-- **Konteks Implementasi:**
-  - Sistem membedakan respons penolakan antara pelanggaran akses koleksi (`403 FORBIDDEN` saat `CUSTOMER` mengirim `?customer_id=<orang_lain>`) dan pelanggaran akses entitas by-ID (`404 NOT_FOUND` saat `CUSTOMER` mengakses `/orders/{id}` atau `/refunds/{id}` milik pelanggan lain).
-  - Pada modul refund, hak akses dipengaruhi oleh **tiga dimensi sekaligus**: role pemanggil (`CS` vs `ADMIN`), nominal refund (`<= Rp 500.000` vs `> Rp 500.000` hanya pada `/approve`, tidak pada `/reject`), dan identitas pengaju (`decided_by != requested_by` baik untuk `CS` maupun `ADMIN`).
+- **Konteks Kode:**
+  - `CUSTOMER` yang mengakses resource satuan milik orang lain menerima `404 NOT_FOUND` (`BR-07`, disasar `BUG_IDOR_ORDER`), namun saat memfilter query koleksi `?customer_id=<orang_lain>` menerima `403 FORBIDDEN`.
+  - Keputusan refund memadukan plafon `CS <= Rp500.000` khusus pada `approve` (`403 REFUND_LIMIT_EXCEEDED` bila `> Rp500.000`, disasar `BUG_CS_REFUND_LIMIT`; sedangkan `reject` oleh `CS` tidak dibatasi nominal) dan larangan `decided_by == requested_by` (`403 FORBIDDEN`, `BR-23`) yang berlaku bagi **`CS` maupun `ADMIN`**.
+  - Di lapisan BFF Next.js, pergantian sesi berurutan dalam satu tab browser (`Admin/CS -> Logout -> Login Customer`) sensitif terhadap kebocoran parameter redirect `?next=` (`LSN-005`).
+
+## 6. Performa Query Katalog, Deteksi Replay Refresh Token, & Hardening `APP_ENV`
+
 - **Titik Sensitif:**
-  - Skenario ketika staf `CS` atau bahkan `ADMIN` membuat pengajuan refund atas nama pelanggan (`POST /orders/{id}/refund`), lalu staf yang sama mencoba menyetujui atau menolaknya sendiri: secara role ia berhak membuka halaman `/cs/refunds`, tetapi `BR-23` wajib menolak aksi keputusannya (`403 FORBIDDEN`).
-  - Di sisi frontend BFF Next.js (`/api/proxy/[...path]` dan `RoleGuard`), kegagalan sinkronisasi state cookie saat rotasi refresh token atau transisi logout/login antar-role pada browser yang sama pernah memicu isu redirect lintas-role (`LSN-005`), sehingga alur pergantian akun berurutan (`ADMIN -> Logout -> CUSTOMER`) merupakan titik integrasi BFF yang sensitif.
-
-## 6. Perbedaan Topologi Deployment Lokal vs Cloud Hosted (`Supabase` / `Render` / `Vercel`)
-
-- **Konteks Implementasi:**
-  - Di Docker Compose lokal, backend berbicara langsung ke container PostgreSQL 16 pada koneksi standar, dan BFF Next.js memanggil backend melalui jaringan internal Docker (`BACKEND_INTERNAL_URL=http://backend:8000`).
-  - Pada profil hosted gratis (`APP_ENV=demo` atau `production`), backend dapat terhubung melalui transaction pooler PgBouncer/Supabase (`:6543` dengan `statement_cache_size=0` / `prepare_threshold=None`) sementara Alembic memakai direct connection (`:5432`), dan seluruh `/test/*` serta `BUG_*` dimatikan paksa oleh `NON_TEST_HOOK_ENVS`.
-- **Titik Sensitif:**
-  - Perbedaan latency cold-start container gratis, pembatasan CORS (`CORS_ORIGINS`), atribut cookie `Secure` saat berjalan di balik HTTPS proxy, serta ketiadaan `/test/*` pada `APP_ENV=demo` membedakan perilaku operasional lingkungan demo publik dari lingkungan uji lokal/CI (`APP_ENV=test|ci`).
+  - Query `GET /products` bergantung pada indeks komposit `ix_products_category_active` dan bebas N+1 query (disasar `BUG_SLOW_CATALOG` yang terukur lewat threshold `p95` `k6`).
+  - Pengiriman ulang refresh token yang sudah dirotasi (`replaced_by_id != null`) memicu pencabutan darurat seluruh sesi user (`IMP-03`).
+  - Pada `APP_ENV in {"production", "demo"}`, seluruh `/test/*` wajib mengembalikan `404 NOT_FOUND` dan seluruh flag `BUG_*` wajib terkunci `False` (`ADR-018`).

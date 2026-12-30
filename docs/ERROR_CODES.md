@@ -1,6 +1,6 @@
-# Katalog Kode Error (ERROR_CODES) — NusaBill (Tahap A)
+# Katalog Kode Error (`docs/ERROR_CODES.md`)
 
-Seluruh respons error dari backend FastAPI NusaBill dibungkus secara konsisten oleh exception handler global di `backend/app/core/exceptions.py` dalam format JSON standar (`docs/SPEC.md` Bagian 7):
+Seluruh respons error dari backend FastAPI NusaBill dibungkus secara konsisten oleh exception handler global di `backend/app/core/errors.py` dalam format JSON seragam sesuai [`docs/SPEC.md`](./SPEC.md) Bagian 7, dan selalu menyertakan header `X-Request-Id`:
 
 ```json
 {
@@ -10,202 +10,87 @@ Seluruh respons error dari backend FastAPI NusaBill dibungkus secara konsisten o
 }
 ```
 
-- `code`: Konstanta string stabil dari `backend/app/core/error_codes.py` (`ErrorCode`).
-- `message`: Penjelasan manusiawi (bahasa Inggris/netral teknis).
-- `details`: Objek JSON (`dict`) berisi konteks terstruktur (mis. field yang gagal validasi, saldo saat ini, status saat ini, atau batas nominal). Selalu bertipe objek (`{}` bila tidak ada metadata tambahan).
-
 ---
 
-## 1. Ringkasan Seluruh Kode Error (`23` Kode di `ErrorCode`)
+## 1. Ringkasan Seluruh `23` Kode Error Resmi (`docs/SPEC.md` Bagian 7)
 
-Terdapat **21 kode error aktif di Tahap A** dan **2 kode error yang sudah dideklarasikan sesuai `SPEC.md` Bagian 7 namun dicadangkan untuk Tahap C** (`PAYMENT_METHOD_DISABLED`, `PAYMENT_AMOUNT_OUT_OF_RANGE`).
+Seluruh `23` kode error di bawah ini berasal langsung dari `docs/SPEC.md` Bagian 7 (`21` kode aktif dipicu di runtime Tahap A, dan `2` kode disiapkan untuk metode asinkron multi-channel di Tahap C: `PAYMENT_METHOD_INACTIVE` serta `PAYMENT_ATTEMPT_NOT_PENDING`).
 
-| # | `code` | HTTP Status | Status Tahap A | Kategori |
+| # | `code` | HTTP Status | Status Tahap A | Kategori / Aturan Terkait |
 |---:|---|---:|---|---|
-| 1 | `VALIDATION_ERROR` | `422` | Aktif | Validasi Input / Skema |
-| 2 | `INTERNAL_ERROR` | `500` / `503` | Aktif | Sistem & Infrastruktur |
-| 3 | `INVALID_CREDENTIALS` | `401` | Aktif | Autentikasi |
-| 4 | `UNAUTHORIZED` | `401` | Aktif | Autentikasi |
-| 5 | `ACCOUNT_INACTIVE` | `403` | Aktif | Autentikasi / Status Akun |
-| 6 | `FORBIDDEN` | `403` | Aktif | Otorisasi (RBAC / SoD) |
-| 7 | `NOT_FOUND` | `404` | Aktif | Resource / Anti-IDOR / Test Guard |
-| 8 | `EMAIL_ALREADY_REGISTERED` | `409` | Aktif | Registrasi Akun |
-| 9 | `SKU_ALREADY_EXISTS` | `409` | Aktif | Katalog Produk |
-| 10 | `PRODUCT_INACTIVE` | `409` | Aktif | Pembuatan Order |
-| 11 | `PROMO_CODE_ALREADY_EXISTS` | `409` | Aktif | Manajemen Promo |
-| 12 | `PROMO_NOT_APPLICABLE` | `409` | Aktif | Evaluasi Promo pada Order |
-| 13 | `PROMO_EXPIRED` | `409` | Aktif | Evaluasi Promo pada Order |
-| 14 | `PROMO_QUOTA_EXCEEDED` | `409` | Aktif | Evaluasi / Pembayaran Promo |
-| 15 | `TOPUP_LIMIT_EXCEEDED` | `422` | Aktif | Wallet Top-Up |
-| 16 | `INSUFFICIENT_BALANCE` | `409` | Aktif | Pembayaran Wallet |
-| 17 | `ORDER_EXPIRED` | `409` | Aktif | Pembayaran Order |
-| 18 | `INVALID_STATE_TRANSITION` | `409` | Aktif | Mesin Status (Order / Payment / Refund) |
-| 19 | `IDEMPOTENCY_CONFLICT` | `409` | Aktif | Idempotensi (`topup`, `orders`, `pay`) |
-| 20 | `WEBHOOK_SIGNATURE_INVALID` | `401` | Aktif | Keamanan Webhook Pembayaran |
-| 21 | `REFUND_WINDOW_EXPIRED` | `409` | Aktif | Pengajuan Refund |
-| 22 | `REFUND_ALREADY_EXISTS` | `409` | Aktif | Pengajuan Refund |
-| 23 | `REFUND_LIMIT_EXCEEDED` | `403` | Aktif | Persetujuan Refund oleh CS |
-| 24 | `PAYMENT_METHOD_DISABLED` | `409` | *Cadangan Tahap C* | Multi-Metode Pembayaran (`BR-17`) |
-| 25 | `PAYMENT_AMOUNT_OUT_OF_RANGE` | `422` | *Cadangan Tahap C* | Batas Min/Max per Metode (`BR-17`) |
-
-*(Catatan: `VALIDATION_ERROR` dan `INTERNAL_ERROR` adalah 2 kode fondasi framework di luar 23 kode domain bisnis pada `SPEC.md` Bagian 7, sehingga total konstanta di `ErrorCode` berjumlah `25` konstanta: `23` aktif di Tahap A + `2` cadangan Tahap C).*
+| 1 | `VALIDATION_ERROR` | `422` | **Aktif** | Validasi skema Pydantic, parameter query/header, atau prasyarat input |
+| 2 | `AUTH_INVALID_CREDENTIALS` | `401` | **Aktif** | Email/password login salah atau `current_password` salah |
+| 3 | `AUTH_LOCKED` | `423` | **Aktif** | Akun terkunci `15 menit` setelah `5x` login gagal berturut-turut (`BR-08`) |
+| 4 | `UNAUTHORIZED` | `401` | **Aktif** | Bearer JWT hilang/rusak/expired atau refresh token tidak valid/revoked/replayed |
+| 5 | `FORBIDDEN` | `403` | **Aktif** | Pelanggaran RBAC role, akun `SUSPENDED`, filter koleksi orang lain, SoD `BR-23`, anti-self-lockout Admin |
+| 6 | `NOT_FOUND` | `404` | **Aktif** | UUID tidak ada, produk `active=false` bagi non-Admin, anti-IDOR `BR-07`, invoice belum terbit, guard `/test/*` |
+| 7 | `METHOD_NOT_ALLOWED` | `405` | **Aktif** | HTTP verb tidak didukung pada path yang terdaftar |
+| 8 | `CONFLICT` | `409` | **Aktif** | Duplikasi data unik (`email` registrasi, `sku` produk, `code` promo) |
+| 9 | `INSUFFICIENT_BALANCE` | `409` | **Aktif** | Saldo `wallets.balance < orders.total` saat pembayaran (`BR-01`) |
+| 10 | `PROMO_EXPIRED` | `422` | **Aktif** | `clock.now() < valid_from` atau `clock.now() > valid_to` (`BR-03`) |
+| 11 | `PROMO_QUOTA_EXHAUSTED` | `422` | **Aktif** | `promos.used >= promos.quota` saat pasang promo atau pelunasan (`BR-03`) |
+| 12 | `PROMO_MIN_SPEND` | `422` | **Aktif** | `orders.subtotal < promos.min_spend` (`BR-03`) |
+| 13 | `INVALID_STATE_TRANSITION` | `409` | **Aktif** | Pelanggaran tabel transisi `OrderStatus` (`SPEC.md` §3) atau `RefundStatus` |
+| 14 | `IDEMPOTENCY_CONFLICT` | `409` | **Aktif** | `Idempotency-Key` sama dipakai ulang dengan payload/`order_id` berbeda (`BR-02`) |
+| 15 | `REFUND_WINDOW_EXPIRED` | `422` | **Aktif** | Pengajuan refund saat `clock.now() - paid_at > 7 hari` (`BR-05`) |
+| 16 | `REFUND_ALREADY_EXISTS` | `409` | **Aktif** | Pengajuan refund duplikat saat order sedang `REFUND_REQUESTED` (`BR-05`) |
+| 17 | `REFUND_LIMIT_EXCEEDED` | `403` | **Aktif** | `CS` mencoba meng-`approve` refund dengan `amount > Rp500.000` (`BR-06`) |
+| 18 | `PAYMENT_AMOUNT_OUT_OF_RANGE` | `422` | **Aktif** | Top-up `< Rp10.000`, `> Rp10.000.000`/transaksi, atau akumulasi `> Rp20.000.000`/hari UTC (`BR-18`, & batas channel `BR-17` di Tahap C) |
+| 19 | `WEBHOOK_SIGNATURE_INVALID` | `401` | **Aktif** | Header `X-Webhook-Signature` hilang atau HMAC-SHA256 tidak cocok (`BR-13`) |
+| 20 | `SERVICE_UNAVAILABLE` | `503` | **Aktif** | Database PostgreSQL gagal merespons pada `GET /health` |
+| 21 | `INTERNAL_ERROR` | `500` | **Aktif** | Fallback exception tak terduga (tanpa membocorkan stack trace internal, `ADR-014`) |
+| 22 | `PAYMENT_METHOD_INACTIVE` | `422` | *Cadangan Tahap C* | Saat memilih metode/channel di `payment_method_config` dengan `active = false` (`BR-17`) |
+| 23 | `PAYMENT_ATTEMPT_NOT_PENDING` | `409` | *Cadangan Tahap C* | Saat simulator eksternal mencoba mengeksekusi aksi pada attempt yang bukan `PENDING` |
 
 ---
 
-## 2. Spesifikasi Rinci Kondisi Pemicu & Struktur `details`
+## 2. Spesifikasi Kondisi Pemicu & Struktur `details`
 
-### 2.1 Fondasi Framework & Infrastruktur
+### 2.1 Validasi, HTTP Standar, & Infrastruktur
 
-#### `VALIDATION_ERROR` (`422 Unprocessable Entity`)
-- **Kapan muncul:**
-  1. Payload JSON, query string, path UUID, atau header wajib (`Idempotency-Key` pada `POST /orders/{id}/pay`) gagal melewati validasi Pydantic v2 / FastAPI (`RequestValidationError`).
-  2. `CS` atau `ADMIN` memanggil `POST /orders` tanpa menyertakan `customer_id`.
-  3. Aturan domain input seperti `valid_until <= valid_from` atau `PERCENT` promo `value > 10000` bps (`> 100%`).
-- **Struktur `details`:**
-  - Dari Pydantic/FastAPI: `{"errors": [{"loc": ["body", "items"], "msg": "...", "type": "..."}]}`
-  - Dari validasi domain eksplisit: objek field spesifik, mis. `{"field": "customer_id"}` atau `{"valid_from": "...", "valid_until": "..."}`.
+- **`VALIDATION_ERROR` (`422`):**
+  - Pemicu: (a) kegagalan skema Pydantic v2 / FastAPI (`details: {"errors": [{"loc": [...], "msg": "...", "type": "..."}]}`); (b) header wajib `Idempotency-Key` tidak dikirim/kosong pada `POST /orders/{id}/pay`; (c) `CS`/`ADMIN` tidak mengisi `customer_id` pada `POST /orders`; (d) filter `min_price > max_price` atau `date_from > date_to`; (e) `PUT /admin/promos/{id}` dengan `quota < used`, `PERCENT value > 10000` bps, atau `FIXED` diberi `max_discount`; (f) mengajukan refund pada order gratis `orders.total == 0`; (g) `POST /test/clock` mengisi kedua `offset_seconds` dan `advance_seconds` sekaligus atau kosong.
+- **`METHOD_NOT_ALLOWED` (`405`):** Memanggil HTTP method yang tidak didukung pada path yang ada (mis. `DELETE /me`).
+- **`CONFLICT` (`409`):** Pelanggaran keunikan entitas master: registrasi email yang sudah terdaftar (`POST /auth/register`, case-insensitive), duplikasi `sku` produk (`POST/PUT /admin/products`), atau duplikasi `code` promo (`POST/PUT /admin/promos`, case-insensitive).
+- **`SERVICE_UNAVAILABLE` (`503`):** `GET /health` ketika `SELECT 1` ke PostgreSQL gagal.
+- **`INTERNAL_ERROR` (`500`):** Penanganan fallback exception tak terduga dengan header `X-Request-Id` tetap terlampir.
 
-#### `INTERNAL_ERROR` (`500 Internal Server Error` / `503 Service Unavailable`)
-- **Kapan muncul:**
-  1. `GET /health` saat query `SELECT 1` ke PostgreSQL gagal (`503`, `details: {"database": "down"}`).
-  2. Exception Python tak terduga yang tertangkap fallback handler global (`500`, `details: {}` tanpa membocorkan stack trace internal).
+### 2.2 Autentikasi, Lockout Brute-Force, & Otorisasi
 
----
+- **`AUTH_INVALID_CREDENTIALS` (`401`):**
+  - `POST /auth/login` ketika email tidak ditemukan (setelah menjalankan `verify_dummy_password()` *constant-time* `IMP-02`) atau password salah pada percobaan gagal ke-1 s/d ke-4.
+  - `POST /auth/change-password` ketika `current_password` salah.
+- **`AUTH_LOCKED` (`423`):**
+  - `POST /auth/login` pada kegagalan ke-5 berturut-turut (`locked_until = clock.now() + 15 menit`, `BR-08`), serta setiap percobaan login berikutnya (meskipun password benar!) selama `clock.now() < locked_until`. `details` memuat `{"locked_until": "<ISO8601>"}`.
+- **`UNAUTHORIZED` (`401`):**
+  - Header `Authorization: Bearer <token>` hilang, format salah, signature tidak valid, `exp <= clock.now()`, `iat > clock.now()`, atau token bertipe `refresh` dipakai sebagai access token.
+  - `POST /auth/refresh` dengan token tidak dikenal, kedaluwarsa, sudah dicabut (`revoked_at != null`), atau terdeteksi *token replay* (`replaced_by_id != null` yang sekaligus mencabut semua sesi aktif user tersebut, `IMP-03`).
+- **`FORBIDDEN` (`403`):**
+  - Role pemanggil tidak termasuk role yang diizinkan pada endpoint (`SPEC.md` §2).
+  - Akun pemanggil berstatus `status = "SUSPENDED"` (pada `/auth/login`, `/auth/refresh`, maupun seluruh endpoint terproteksi).
+  - `CUSTOMER` menyertakan field `customer_id` pada `POST /orders` (`IMP-07`), atau memfilter `?customer_id=<orang_lain>` pada `GET /orders` / `GET /refunds`.
+  - `CS`/`ADMIN` membuat order (`POST /orders`) untuk `customer_id` yang berstatus `SUSPENDED`.
+  - **Segregation of Duties (`BR-23`):** `CS` atau `ADMIN` mencoba meng-`approve` atau me-`reject` refund yang diajukan oleh dirinya sendiri (`decided_by == requested_by`).
+  - **Anti-Self-Lockout Admin (`ADR-013`, `IMP-05`):** `ADMIN` mencoba menurunkan `role` dirinya sendiri atau mengubah `status` dirinya sendiri menjadi `SUSPENDED` pada `PATCH /admin/users/{id}`.
+- **`NOT_FOUND` (`404`):**
+  - UUID entitas tidak ditemukan di DB (termasuk `CS`/`ADMIN` membuat order untuk `customer_id` yang bukan akun `CUSTOMER`, atau kode promo tidak ada / `active=false` saat `apply-promo` / `pay`).
+  - `CUSTOMER` atau `CS` mengakses `GET /products/{id}` dengan `active = false`.
+  - **Anti-IDOR (`BR-07`):** `CUSTOMER` mengakses endpoint satuan (`/orders/{id}*`, `/orders/{id}/invoice`, `/refunds/{id}`) milik customer lain (kecuali pada `GET /orders/{id}` saat `BUG_IDOR_ORDER` dinyalakan).
+  - `GET /orders/{id}/invoice` dipanggil pada order yang belum pernah mencapai status `PAID`.
+  - Endpoint `/test/*` dipanggil saat `APP_ENV in {"production", "demo"}` atau header `X-Test-Secret` hilang/tidak cocok.
 
-### 2.2 Autentikasi, Akun, & Otorisasi
+### 2.3 Wallet, Order, Promo, Pembayaran, & Refund
 
-#### `INVALID_CREDENTIALS` (`401 Unauthorized`)
-- **Kapan muncul:**
-  1. `POST /auth/login` dengan email tidak terdaftar atau password salah (pesan disamakan untuk mencegah enumerasi email).
-  2. `POST /auth/change-password` saat `current_password` tidak cocok dengan hash password aktif user.
-- **Struktur `details`:** `{}`.
-
-#### `UNAUTHORIZED` (`401 Unauthorized`)
-- **Kapan muncul:**
-  1. Header `Authorization: Bearer <token>` tidak dikirim, skema bukan `Bearer`, format JWT rusak, signature tidak valid, `exp` sudah lewat, atau memakai token bertipe `refresh` pada endpoint Bearer.
-  2. `POST /auth/refresh` dengan `refresh_token` yang tidak ditemukan, sudah `revoked_at != NULL`, sudah `expires_at <= now`, atau bertipe `access`.
-- **Struktur `details`:** `{}` atau `{"reason": "..."}`.
-
-#### `ACCOUNT_INACTIVE` (`403 Forbidden`)
-- **Kapan muncul:**
-  1. `POST /auth/login` ketika email & password cocok, tetapi `users.active == false`.
-  2. `POST /auth/refresh` atau request Bearer apa pun ketika user pemilik token telah dinonaktifkan (`active == false`).
-- **Struktur `details`:** `{}`.
-
-#### `FORBIDDEN` (`403 Forbidden`)
-- **Kapan muncul:**
-  1. Role pemanggil tidak termasuk dalam `require_roles(...)` endpoint (mis. `CUSTOMER` mengakses `/admin/*`, `/customers`, `/orders/{id}/status`, `/refunds/{id}/approve|reject`; atau `CS`/`ADMIN` mengakses `/me/wallet`, `/me/ledger`, `/wallet/topup`).
-  2. `CUSTOMER` mengirim `customer_id` pada `POST /orders`, atau memfilter `?customer_id=<uuid_orang_lain>` pada `GET /orders` / `GET /refunds`.
-  3. `CS`/`ADMIN` membuat order (`POST /orders`) untuk `customer_id` yang bukan ber-role `CUSTOMER` atau akunnya `active == false`.
-  4. **Segregation of Duties (`BR-23`):** `CS` atau `ADMIN` mencoba menyetujui/menolak refund yang `requested_by == current_user.id` (`details: {"refund_id": "...", "requested_by": "..."}`).
-  5. **Anti-Self-Lockout Admin (`ADR-013`):** `ADMIN` mencoba mengubah `role` atau `active=false` pada akunnya sendiri lewat `PATCH /admin/users/{id}`.
-- **Struktur `details`:** `{}` atau metadata konteks pelanggaran (`refund_id`, `user_id`, `required_roles`).
-
-#### `NOT_FOUND` (`404 Not Found`)
-- **Kapan muncul:**
-  1. UUID produk, promo, user, order, invoice, atau refund memang tidak ada di database.
-  2. `CUSTOMER`/`CS` memanggil `GET /products/{id}` pada produk dengan `active == false`.
-  3. **Anti-IDOR (`BR-07`):** `CUSTOMER` memanggil endpoint by-ID (`/orders/{id}*`, `/refunds/{id}`) milik `CUSTOMER` lain (kecuali bila `BUG_IDOR_ORDER_DETAIL` diaktifkan pada `GET /orders/{id}`).
-  4. `GET /orders/{id}/invoice` dipanggil sebelum order pernah mencapai status `PAID` (invoice belum diterbitkan).
-  5. Endpoint `/test/*` dipanggil saat `APP_ENV in {"production", "demo"}` atau header `X-Test-Secret` hilang/salah.
-  6. Rute HTTP tidak terdaftar di FastAPI.
-- **Struktur `details`:** `{}` atau `{"resource": "...", "id": "..."}`.
-
-#### `EMAIL_ALREADY_REGISTERED` (`409 Conflict`)
-- **Kapan muncul:** `POST /auth/register` dengan `email` (setelah `strip().lower()`) yang sudah terdaftar di `users.email`.
-- **Struktur `details`:** `{"email": "user@example.com"}`.
-
----
-
-### 2.3 Katalog Produk & Mesin Promo
-
-#### `SKU_ALREADY_EXISTS` (`409 Conflict`)
-- **Kapan muncul:** `POST /admin/products` atau `PUT /admin/products/{id}` memakai `sku` yang sudah dipakai produk lain.
-- **Struktur `details`:** `{"sku": "..."}`.
-
-#### `PRODUCT_INACTIVE` (`409 Conflict`)
-- **Kapan muncul:** `POST /orders` menyertakan `product_id` yang ditemukan di tabel `products`, tetapi `active == false`. (Bila `product_id` sama sekali tidak ada di DB, dikembalikan `404 NOT_FOUND`).
-- **Struktur `details`:** `{"product_id": "..."}`.
-
-#### `PROMO_CODE_ALREADY_EXISTS` (`409 Conflict`)
-- **Kapan muncul:** `POST /admin/promos` atau `PUT /admin/promos/{id}` memakai `code` (uppercase) yang sudah terdaftar pada promo lain.
-- **Struktur `details`:** `{"code": "..."}`.
-
-#### `PROMO_NOT_APPLICABLE` (`409 Conflict`)
-- **Kapan muncul:** Saat `POST /orders/{id}/apply-promo` atau re-validasi `POST /orders/{id}/submit`:
-  1. `promos.active == false`.
-  2. `clock.now() < promos.valid_from` (periode promo belum dimulai).
-  3. `order.subtotal < promos.min_subtotal` (kecuali bila `BUG_PROMO_MIN_SUBTOTAL_BYPASS` aktif).
-- **Struktur `details`:** `{"code": "...", "reason": "inactive" | "not_started" | "min_subtotal", "subtotal": ..., "min_subtotal": ...}`.
-
-#### `PROMO_EXPIRED` (`409 Conflict`)
-- **Kapan muncul:** Saat `apply-promo` atau `submit` ketika `clock.now() > promos.valid_until` (perhatikan batas inklusif: `now == valid_until` **masih valid**).
-- **Struktur `details`:** `{"code": "...", "valid_until": "..."}`.
-
-#### `PROMO_QUOTA_EXCEEDED` (`409 Conflict`)
-- **Kapan muncul:** Saat `apply-promo`, `submit`, atau penguncian final `FOR UPDATE` pada saat pembayaran menjadi `PAID`, ketika `promos.max_uses IS NOT NULL` dan `promos.used_count >= promos.max_uses`.
-- **Struktur `details`:** `{"code": "...", "used_count": ..., "max_uses": ...}`.
-
----
-
-### 2.4 Wallet, Order, Pembayaran & Idempotensi
-
-#### `TOPUP_LIMIT_EXCEEDED` (`422 Unprocessable Entity`)
-- **Kapan muncul:** `POST /wallet/topup` ketika:
-  1. `amount < 10_000` atau `amount > 10_000_000` per transaksi (`BR-04`).
-  2. Akumulasi top-up user pada hari kalender UTC berjalan (`clock.now()`) ditambah `amount` melebihi `20_000_000` (`Rp 20.000.000`).
-- **Struktur `details`:** `{"amount": ..., "min_per_tx": 10000, "max_per_tx": 10000000}` atau `{"amount": ..., "daily_total": ..., "daily_limit": 20000000}`.
-
-#### `INSUFFICIENT_BALANCE` (`409 Conflict`)
-- **Kapan muncul:** Pembayaran `WALLET` (`POST /orders/{id}/pay` dalam mode `SUCCESS` atau finalisasi `POST /payments/callback` berstatus `PAID`) ketika `wallets.balance < order.total` setelah baris wallet dikunci (`SELECT ... FOR UPDATE`).
-- **Struktur `details`:** `{"balance": ..., "required": ...}`.
-
-#### `ORDER_EXPIRED` (`409 Conflict`)
-- **Kapan muncul:** `POST /orders/{id}/pay` dipanggil pada order yang masih berstatus `PENDING_PAYMENT`, tetapi `order.expires_at <= clock.now()` (belum disapu oleh job `run-expiry`).
-- **Struktur `details`:** `{"order_id": "...", "expires_at": "..."}`.
-- *(Catatan pembeda: Bila order **sudah** diubah statusnya menjadi `EXPIRED` oleh `POST /test/run-expiry`, maka pemanggilan `/pay` ditolak oleh state machine dengan `409 INVALID_STATE_TRANSITION`, `current_status: "EXPIRED"`).*
-
-#### `INVALID_STATE_TRANSITION` (`409 Conflict`)
-- **Kapan muncul:**
-  1. Setiap upaya transisi `OrderStatus` yang tidak ada di `ORDER_TRANSITIONS` (`STATE_TRANSITIONS.md` Bagian 1.3).
-  2. Memasang atau menghapus promo pada order yang bukan `DRAFT`.
-  3. Mengajukan refund pada order dengan `total == 0` (`details: {"reason": "zero_total_order"}`).
-  4. Mengirim callback webhook dengan status terminal yang bertentangan dengan status terminal `payment_attempts` yang sudah tercatat (mis. `FAILED -> PAID`).
-  5. Menyetujui atau menolak refund yang sudah tidak lagi berstatus `REQUESTED` (`APPROVED` atau `REJECTED`).
-- **Struktur `details`:** `{"order_id" | "refund_id" | "attempt_id": "...", "current_status": "...", "target_status": "..."}`.
-
-#### `IDEMPOTENCY_CONFLICT` (`409 Conflict`)
-- **Kapan muncul:**
-  1. `POST /wallet/topup` dikirim ulang dengan `Idempotency-Key` yang sama oleh user yang sama, tetapi `amount` berbeda dari transaksi aslinya.
-  2. `POST /orders` dikirim ulang dengan `Idempotency-Key` yang sama untuk `customer_id` yang sama, tetapi daftar `items` (produk/kuantitas) berbeda dari order aslinya.
-  3. `POST /orders/{id}/pay` dikirim ulang dengan `Idempotency-Key` yang sudah dipakai pada `order_id` yang berbeda atau dengan `method` pembayaran yang berbeda (selama `BUG_MISSING_IDEMPOTENCY_CHECK` mati).
-- **Struktur `details`:** `{"idempotency_key": "..."}`.
-
-#### `WEBHOOK_SIGNATURE_INVALID` (`401 Unauthorized`)
-- **Kapan muncul:** `POST /payments/callback` tidak menyertakan header `X-Webhook-Signature` atau nilai hex HMAC-SHA256 atas raw request body dengan kunci `PAYMENT_WEBHOOK_SECRET` tidak cocok (selama `BUG_WEBHOOK_UNSIGNED_ACCEPT` mati).
-- **Struktur `details`:** `{}`.
-
----
-
-### 2.5 Refund
-
-#### `REFUND_WINDOW_EXPIRED` (`409 Conflict`)
-- **Kapan muncul:** `POST /orders/{id}/refund` dipanggil ketika `clock.now() - order.paid_at > timedelta(days=7)` (selama `BUG_REFUND_WINDOW_OFF_BY_ONE` mati; saat bug aktif, kondisi berubah menjadi `>= 7 hari`).
-- **Struktur `details`:** `{"order_id": "...", "paid_at": "...", "now": "..."}`.
-
-#### `REFUND_ALREADY_EXISTS` (`409 Conflict`)
-- **Kapan muncul:** `POST /orders/{id}/refund` dipanggil pada order yang sudah pernah memiliki baris di tabel `refunds` (dijaga oleh pengecekan service + constraint DB `uq_refunds_order_id`).
-- **Struktur `details`:** `{"order_id": "...", "refund_id": "..."}`.
-
-#### `REFUND_LIMIT_EXCEEDED` (`403 Forbidden`)
-- **Kapan muncul:** User ber-role `CS` memanggil `POST /refunds/{id}/approve` pada refund dengan `amount > 500_000` (`Rp 500.000`, `BR-19`), selama `BUG_CS_REFUND_LIMIT_BYPASS` mati. (`ADMIN` tidak terkena batas ini; `POST /refunds/{id}/reject` oleh `CS` juga tidak terkena batas ini).
-- **Struktur `details`:** `{"amount": ..., "cs_max_limit": 500000}`.
-
----
-
-### 2.6 Kode Error Cadangan Tahap C (Belum Dipicu di Tahap A)
-
-| `code` | HTTP Status | Konteks Rencana Tahap C (`SPEC.md` `BR-17`) |
-|---|---:|---|
-| `PAYMENT_METHOD_DISABLED` | `409` | Saat pelanggan memilih metode pembayaran di `payment_method_config` yang sedang `enabled = false` atau berada dalam jendela maintenance terjadwal. |
-| `PAYMENT_AMOUNT_OUT_OF_RANGE` | `422` | Saat nominal tagihan metode pembayaran berada di luar rentang `[min_amount, max_amount]` dari konfigurasi metode tersebut di `payment_method_config`. |
+- **`PAYMENT_AMOUNT_OUT_OF_RANGE` (`422`):** `POST /wallet/topup` dengan `amount < 10_000`, `amount > 10_000_000`, atau menyebabkan total top-up `PAID` user pada hari kalender UTC berjalan (`clock.now()`) melampaui `20_000_000` (`SPEC.md` §1 & `BR-18`).
+- **`INSUFFICIENT_BALANCE` (`409`):** Saldo `wallets.balance` pemilik order lebih kecil dari `orders.total` saat `POST /orders/{id}/pay` ( atau saat penyelesaian `POST /payments/callback` `PAID`), selama `BUG_NEGATIVE_BALANCE` mati (`BR-01`).
+- **`PROMO_EXPIRED` (`422`):** `POST /orders/{id}/apply-promo` atau validasi ulang saat `POST /orders/{id}/pay` ketika `clock.now() < promo.valid_from` atau `clock.now() > promo.valid_to` (dievaluasi urutan pertama setelah cek eksistensi/`active`, selama `BUG_PROMO_EXPIRED_OK` mati; `BR-03`).
+- **`PROMO_QUOTA_EXHAUSTED` (`422`):** `promos.used >= promos.quota` saat `apply-promo` atau saat penguncian atomik `FOR UPDATE` pada pelunasan order (`BR-03`, urutan evaluasi kedua setelah `PROMO_EXPIRED`).
+- **`PROMO_MIN_SPEND` (`422`):** `orders.subtotal < promos.min_spend` saat `apply-promo` atau pelunasan (`BR-03`, urutan evaluasi ketiga).
+- **`INVALID_STATE_TRANSITION` (`409`):**
+  - Setiap upaya transisi `OrderStatus` yang tidak terdaftar di `ORDER_TRANSITIONS` (`STATE_TRANSITIONS.md` §1.3), termasuk membayar/membatalkan/mengubah promo pada order `PENDING_PAYMENT` yang sudah mencapai `clock.now() >= expires_at` (`15 menit`, `BR-04`, karena real-time guard menandai order menjadi `EXPIRED` terlebih dahulu), melompat `PAID -> COMPLETED` langsung, atau mengajukan refund pada order `PROCESSING` / `REFUNDED` / `REFUND_REJECTED`.
+  - Meng-`approve` atau me-`reject` refund yang tidak lagi berstatus `REQUESTED`.
+- **`IDEMPOTENCY_CONFLICT` (`409`):** Mengirim ulang `Idempotency-Key` yang sudah pernah dipakai oleh user yang sama pada `POST /wallet/topup` (nominal berbeda), `POST /orders` (komposisi item/`as_draft`/`customer_id` berbeda), atau `POST /orders/{id}/pay` (`order_id` atau `note` berbeda, selama `BUG_DOUBLE_CHARGE` mati; `BR-02`).
+- **`WEBHOOK_SIGNATURE_INVALID` (`401`):** `POST /payments/callback` tanpa header `X-Webhook-Signature` atau signature HMAC-SHA256 tidak cocok dengan `WEBHOOK_SECRET` atas raw body; event tetap di-commit ke `payment_events` dengan `signature_valid = false` (`BR-13`).
+- **`REFUND_WINDOW_EXPIRED` (`422`):** `POST /orders/{id}/refund` ketika `clock.now() - order.paid_at > 7 hari` (`604.800` detik; batas `<= 7 hari` bersifat inklusif, `BR-05`).
+- **`REFUND_ALREADY_EXISTS` (`409`):** `POST /orders/{id}/refund` dipanggil lagi ketika order sedang berstatus `REFUND_REQUESTED` (`BR-05`).
+- **`REFUND_LIMIT_EXCEEDED` (`403`):** User ber-role `CS` memanggil `POST /refunds/{id}/approve` pada refund dengan `amount > 500_000` (`Rp500.000`, selama `BUG_CS_REFUND_LIMIT` mati; `BR-06`).

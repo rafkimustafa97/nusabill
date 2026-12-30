@@ -1,137 +1,126 @@
-# Matriks Otorisasi & Kontrol Akses (AUTHZ_MATRIX) — NusaBill (Tahap A)
+# Matriks Otorisasi & Kontrol Akses (`docs/AUTHZ_MATRIX.md`)
 
-Dokumen ini memetakan perilaku otentikasi dan otorisasi aktual pada seluruh **49 endpoint FastAPI** serta **15 halaman UI Next.js** untuk setiap kombinasi identitas pemanggil:
-- **`Anonim`**: Tanpa header `Authorization: Bearer <token>` (atau tanpa cookie sesi `nusabill_access` di UI).
-- **`CUSTOMER (Milik Sendiri)`**: Role `CUSTOMER` mengakses resource miliknya sendiri.
-- **`CUSTOMER (Milik Orang Lain)`**: Role `CUSTOMER` mencoba mengakses/memodifikasi resource milik `CUSTOMER` lain (anti-IDOR / `BR-07`).
-- **`CS`**: Role `CS` (Customer Service).
-- **`ADMIN`**: Role `ADMIN`.
-
-> **Catatan Dokumentasi:** Dokumen ini mendeskripsikan kontrak sistem aktual tanpa merancang skenario uji. Semua respons error HTTP `401`, `403`, dan `404` dari backend mengikuti amplop standar `{code, message, details}`.
+Dokumen ini memetakan perilaku autentikasi dan otorisasi aktual pada seluruh **`49` endpoint FastAPI** ([`docs/API_CATALOG.md`](./API_CATALOG.md)) serta **`16` rute halaman UI Next.js** ([`docs/UI_FLOWS.md`](./UI_FLOWS.md)) untuk setiap profil pemanggil:
+- **`Anonim`**: Tanpa header `Authorization: Bearer <token>` (atau tanpa cookie `httpOnly` `nusabill_access_token` di UI).
+- **`CUSTOMER (Sendiri)`**: Role `CUSTOMER` berstatus `ACTIVE` mengakses resource miliknya sendiri (`user_id == current_user.id`).
+- **`CUSTOMER (Orang Lain)`**: Role `CUSTOMER` mencoba mengakses/memodifikasi resource milik `CUSTOMER` lain (anti-IDOR `BR-07`).
+- **`CS`**: Role `CS` berstatus `ACTIVE`.
+- **`ADMIN`**: Role `ADMIN` berstatus `ACTIVE`.
 
 ---
 
-## 1. Aturan Global Autentikasi & Anti-IDOR
+## 1. Aturan Global Autentikasi, Status Akun, & Anti-IDOR
 
-1. **Token Hilang / Rusak / Kedaluwarsa /Tipe Salah:** Semua endpoint terproteksi mengembalikan `401 UNAUTHORIZED` jika header `Authorization: Bearer <jwt>` tidak ada, signature tidak valid, `exp` lewat, atau memakai token bertipe `refresh` sebagai Bearer token.
-2. **Akun Nonaktif (`active = false`):** Jika user pemilik JWT dinonaktifkan setelah login, semua endpoint terproteksi yang memvalidasi `get_current_user` menolak akses dengan `403 ACCOUNT_INACTIVE`.
-3. **Pelanggaran Role (`RBAC`):** Jika user aktif mengakses endpoint di luar rolenya (mis. `CUSTOMER` ke `/admin/*` atau `CS` ke `/wallet/topup`), sistem mengembalikan `403 FORBIDDEN` (kecuali bila didahului batas khusus seperti `403 REFUND_LIMIT_EXCEEDED`).
+1. **Token Hilang / Rusak / Kedaluwarsa (`exp <= clock.now()`) / Tipe Salah:** Mengembalikan **`401 UNAUTHORIZED`**.
+2. **Akun `status = "SUSPENDED"`:** Menolak login, refresh token, maupun request Bearer aktif dengan **`403 FORBIDDEN`**.
+3. **Lockout Brute-Force (`BR-08`):** Kegagalan login ke-5 berturut-turut mengunci akun selama `15 menit` (`locked_until = clock.now() + 15m`) dan mengembalikan **`423 AUTH_LOCKED`** (termasuk bila password benar dikirim selama masa kunci belum habis).
 4. **Anti-IDOR (`BR-07`):**
-   - Akses **by-ID** (`GET/POST/DELETE /orders/{id}*`, `GET /refunds/{id}`) oleh `CUSTOMER` terhadap resource milik orang lain mengembalikan **`404 NOT_FOUND`** (identik dengan ID tidak ditemukan agar tidak membocorkan eksistensi UUID).
-   - Filter **koleksi** (`GET /orders?customer_id=<other>`, `GET /refunds?customer_id=<other>`) atau `POST /orders` dengan `customer_id` eksplisit oleh `CUSTOMER` mengembalikan **`403 FORBIDDEN`**.
-5. **Segregation of Duties (`BR-23`):** Pada `POST /refunds/{id}/approve` dan `POST /refunds/{id}/reject`, bila `current_user.id == refund.requested_by`, sistem menolak dengan **`403 FORBIDDEN`** meskipun role pemanggil adalah `CS` atau `ADMIN`.
+   - Akses **by-ID** (`/orders/{id}*`, `/orders/{id}/invoice`, `/refunds/{id}`) oleh `CUSTOMER` terhadap resource milik customer lain selalu disamarkan menjadi **`404 NOT_FOUND`** (kecuali pada `GET /orders/{id}` bila flag `BUG_IDOR_ORDER` sengaja diaktifkan).
+   - Filter **koleksi** (`GET /orders?customer_id=<other>`, `GET /refunds?customer_id=<other>`) atau pengiriman field `customer_id` pada `POST /orders` oleh `CUSTOMER` ditolak dengan **`403 FORBIDDEN`**.
+5. **Segregation of Duties (`BR-23`):** Pada `POST /refunds/{id}/approve` dan `POST /refunds/{id}/reject`, apabila `current_user.id == refund.requested_by`, sistem menolak dengan **`403 FORBIDDEN`** baik bagi `CS` maupun `ADMIN` (dijaga pula di DB oleh `ck_refunds_decider_not_requester`).
 
 ---
 
 ## 2. Matriks Otorisasi Endpoint Backend (`49` Endpoint)
 
-### 2.1 System & Authentication (`8` Endpoint)
+### 2.1 Sistem & Autentikasi (`8` Endpoint)
 
-| # | Method & Path | Anonim | CUSTOMER | CS | ADMIN | Catatan Kondisi |
+| # | Method & Path | Anonim | `CUSTOMER` | `CS` | `ADMIN` | Catatan Kontrak |
 |---:|---|---|---|---|---|---|
-| 1 | `GET /health` | `200` (`503` bila DB mati) | `200` | `200` | `200` | Publik, tanpa autentikasi |
-| 2 | `GET /version` | `200` | `200` | `200` | `200` | Publik (`app_name`, `version`, `app_env`) |
-| 3 | `POST /auth/register` | `201` | `201` | `201` | `201` | Publik; selalu membuat akun ber-role `CUSTOMER` + `wallets` awal `Rp 0` |
-| 4 | `POST /auth/login` | `200` (kredensial valid) | `200` | `200` | `200` | `401 INVALID_CREDENTIALS` bila salah; `403 ACCOUNT_INACTIVE` bila `active=false` |
-| 5 | `POST /auth/refresh` | `200` (body `refresh_token` valid) | `200` | `200` | `200` | Validasi via body `refresh_token`; `401 UNAUTHORIZED` bila revoked/expired; `403 ACCOUNT_INACTIVE` bila user nonaktif |
-| 6 | `POST /auth/logout` | `200` (idempoten atas body `refresh_token`) | `200` | `200` | `200` | Mencabut `refresh_token` bila ditemukan & belum dicabut; tetap `200` bila sudah dicabut/tidak dikenal |
-| 7 | `POST /auth/change-password` | `401 UNAUTHORIZED` | `200` (diri sendiri) | `200` (diri sendiri) | `200` (diri sendiri) | Mengubah password pemilik JWT & mencabut seluruh `refresh_tokens` aktif user tersebut |
-| 8 | `GET /me` | `401 UNAUTHORIZED` | `200` | `200` | `200` | Mengembalikan profil pemilik JWT |
+| 1 | `GET /health` | `200` (`503` bila DB mati) | `200` | `200` | `200` | Publik |
+| 2 | `GET /version` | `200` | `200` | `200` | `200` | Publik (`{git_sha, environment}`) |
+| 3 | `POST /auth/register` | `201` (`409 CONFLICT` email duplikat) | `201` | `201` | `201` | Publik; selalu membuat `CUSTOMER` (`ACTIVE`) + `wallets(balance=0)` |
+| 4 | `POST /auth/login` | `200` / `401 AUTH_INVALID_CREDENTIALS` / `423 AUTH_LOCKED` / `403 FORBIDDEN` (`SUSPENDED`) | `200` | `200` | `200` *(+ `ADMIN_LOGIN` audit)* | Constant-time anti-enumeration (`IMP-02`) |
+| 5 | `POST /auth/refresh` | `200` (body `refresh_token` valid) / `401 UNAUTHORIZED` / `403 FORBIDDEN` (`SUSPENDED`) | `200` | `200` | `200` | Replay token lama mencabut semua sesi user (`IMP-03`) |
+| 6 | `POST /auth/logout` | `200` (body `refresh_token`, idempoten) | `200` | `200` | `200` | Mengisi `revoked_at` |
+| 7 | `POST /auth/change-password` | `401 UNAUTHORIZED` | `200` (diri sendiri) | `200` (diri sendiri) | `200` (diri sendiri) | `401 AUTH_INVALID_CREDENTIALS` bila `current_password` salah; mencabut semua refresh token (`IMP-04`) |
+| 8 | `GET /me` | `401 UNAUTHORIZED` | `200` | `200` | `200` | Profil pemilik Bearer JWT |
 
-### 2.2 Katalog Produk & Manajemen Promo (`10` Endpoint)
+### 2.2 Katalog Produk & Admin Promo (`10` Endpoint)
 
-| # | Method & Path | Anonim | CUSTOMER | CS | ADMIN | Catatan Visibilitas |
+| # | Method & Path | Anonim | `CUSTOMER` | `CS` | `ADMIN` | Catatan Visibilitas |
 |---:|---|---|---|---|---|---|
-| 9 | `GET /products` | `401 UNAUTHORIZED` | `200` (hanya `active=true`) | `200` (hanya `active=true`) | `200` (semua produk; dukung `?active=`) | `CUSTOMER`/`CS` tidak pernah melihat produk `active=false` |
-| 10 | `GET /products/{product_id}` | `401 UNAUTHORIZED` | `200` aktif / `404` nonaktif | `200` aktif / `404` nonaktif | `200` (aktif maupun nonaktif) | `404 NOT_FOUND` bila produk `active=false` bagi non-`ADMIN` |
-| 11 | `POST /admin/products` | `401 UNAUTHORIZED` | `403 FORBIDDEN` | `403 FORBIDDEN` | `201` | Khusus `ADMIN` |
-| 12 | `PUT /admin/products/{product_id}` | `401 UNAUTHORIZED` | `403 FORBIDDEN` | `403 FORBIDDEN` | `200` (`404` bila UUID tidak ada) | Khusus `ADMIN` |
-| 13 | `DELETE /admin/products/{product_id}` | `401 UNAUTHORIZED` | `403 FORBIDDEN` | `403 FORBIDDEN` | `200` (soft-delete `active=false`) | Khusus `ADMIN` |
+| 9 | `GET /products` | `401 UNAUTHORIZED` | `200` (hanya `active=true`) | `200` (hanya `active=true`) | `200` (`active=true` & `false`) | `CUSTOMER`/`CS` tidak pernah melihat produk nonaktif |
+| 10 | `GET /products/{product_id}` | `401 UNAUTHORIZED` | `200` aktif / `404` nonaktif | `200` aktif / `404` nonaktif | `200` (aktif & nonaktif) | `404 NOT_FOUND` bagi non-Admin bila `active=false` |
+| 11 | `POST /admin/products` | `401 UNAUTHORIZED` | `403 FORBIDDEN` | `403 FORBIDDEN` | `201` (`409 CONFLICT` SKU duplikat) | Khusus `ADMIN` (`PRODUCT_CREATE` audit) |
+| 12 | `PUT /admin/products/{product_id}` | `401 UNAUTHORIZED` | `403 FORBIDDEN` | `403 FORBIDDEN` | `200` | Khusus `ADMIN` (`PRODUCT_UPDATE` audit) |
+| 13 | `DELETE /admin/products/{product_id}` | `401 UNAUTHORIZED` | `403 FORBIDDEN` | `403 FORBIDDEN` | `200` (soft-delete `active=false`) | Khusus `ADMIN` (`PRODUCT_DELETE` audit) |
 | 14 | `GET /admin/promos` | `401 UNAUTHORIZED` | `403 FORBIDDEN` | `403 FORBIDDEN` | `200` | Khusus `ADMIN` |
-| 15 | `GET /admin/promos/{promo_id}` | `401 UNAUTHORIZED` | `403 FORBIDDEN` | `403 FORBIDDEN` | `200` (`404` bila tidak ada) | Khusus `ADMIN` |
-| 16 | `POST /admin/promos` | `401 UNAUTHORIZED` | `403 FORBIDDEN` | `403 FORBIDDEN` | `201` | Khusus `ADMIN` |
-| 17 | `PUT /admin/promos/{promo_id}` | `401 UNAUTHORIZED` | `403 FORBIDDEN` | `403 FORBIDDEN` | `200` | Khusus `ADMIN` |
-| 18 | `DELETE /admin/promos/{promo_id}` | `401 UNAUTHORIZED` | `403 FORBIDDEN` | `403 FORBIDDEN` | `200` (soft-delete `active=false`) | Khusus `ADMIN` |
+| 15 | `GET /admin/promos/{promo_id}` | `401 UNAUTHORIZED` | `403 FORBIDDEN` | `403 FORBIDDEN` | `200` (`404` bila tak ada) | Khusus `ADMIN` |
+| 16 | `POST /admin/promos` | `401 UNAUTHORIZED` | `403 FORBIDDEN` | `403 FORBIDDEN` | `201` (`409 CONFLICT` kode duplikat) | Khusus `ADMIN` (`PROMO_CREATE` audit) |
+| 17 | `PUT /admin/promos/{promo_id}` | `401 UNAUTHORIZED` | `403 FORBIDDEN` | `403 FORBIDDEN` | `200` | Khusus `ADMIN` (`PROMO_UPDATE` audit) |
+| 18 | `DELETE /admin/promos/{promo_id}` | `401 UNAUTHORIZED` | `403 FORBIDDEN` | `403 FORBIDDEN` | `200` (soft-delete `active=false`) | Khusus `ADMIN` (`PROMO_DELETE` audit) |
 
-### 2.3 Wallet & Ledger (`3` Endpoint)
+### 2.3 Wallet & Buku Besar (`3` Endpoint)
 
-| # | Method & Path | Anonim | CUSTOMER (Sendiri) | CUSTOMER (Orang Lain) | CS | ADMIN | Catatan |
+| # | Method & Path | Anonim | `CUSTOMER` | `CS` | `ADMIN` | Catatan |
+|---:|---|---|---|---|---|---|
+| 19 | `GET /me/wallet` | `401` | `200` (milik sendiri) | `403 FORBIDDEN` | `403 FORBIDDEN` | Hanya `CUSTOMER` yang punya wallet (`SPEC.md` §2) |
+| 20 | `GET /me/ledger` | `401` | `200` (milik sendiri) | `403 FORBIDDEN` | `403 FORBIDDEN` | Filter `type`: `TOPUP`, `PURCHASE`, `REFUND`, `ADJUSTMENT` |
+| 21 | `POST /wallet/topup` | `401` | `200` (`422 PAYMENT_AMOUNT_OUT_OF_RANGE` bila di luar batas `BR-18`) | `403 FORBIDDEN` | `403 FORBIDDEN` | `Rp10.000..Rp10.000.000`/tx, maks `Rp20.000.000`/hari UTC |
+
+### 2.4 Siklus Order, Promo Order, Pembayaran, & Webhook (`10` Endpoint)
+
+| # | Method & Path | Anonim | `CUSTOMER (Sendiri)` | `CUSTOMER (Orang Lain)` | `CS` | `ADMIN` | Catatan Otorisasi |
 |---:|---|---|---|---|---|---|---|
-| 19 | `GET /me/wallet` | `401` | `200` | N/A (terikat JWT) | `403 FORBIDDEN` | `403 FORBIDDEN` | Hanya `CUSTOMER` yang memiliki wallet (`BR-01`) |
-| 20 | `GET /me/ledger` | `401` | `200` | N/A (terikat JWT) | `403 FORBIDDEN` | `403 FORBIDDEN` | Mutasi terurut kronologis terbalik |
-| 21 | `POST /wallet/topup` | `401` | `200` | N/A (terikat JWT) | `403 FORBIDDEN` | `403 FORBIDDEN` | Batas `Rp 10.000..Rp 10.000.000`/tx, `Rp 20.000.000`/hari UTC (`BR-04`) |
-
-### 2.4 Siklus Hidup Order & Webhook Pembayaran (`10` Endpoint)
-
-| # | Method & Path | Anonim | CUSTOMER (Sendiri) | CUSTOMER (Orang Lain) | CS | ADMIN | Catatan Otorisasi |
-|---:|---|---|---|---|---|---|---|
-| 22 | `POST /orders` | `401` | `201` (tanpa `customer_id`) | `403 FORBIDDEN` (bila kirim `customer_id`) | `201` (wajib `customer_id` user `CUSTOMER` aktif) | `201` (wajib `customer_id` user `CUSTOMER` aktif) | `CS`/`ADMIN` tanpa `customer_id` -> `422`; target bukan `CUSTOMER` aktif -> `403`/`404` |
-| 23 | `GET /orders` | `401` | `200` (hanya milik sendiri) | `403 FORBIDDEN` (bila `?customer_id=<other>`) | `200` (semua; boleh filter `?customer_id=`) | `200` (semua; boleh filter `?customer_id=`) | Isolasi koleksi `BR-07` |
-| 24 | `GET /orders/{order_id}` | `401` | `200` | `404 NOT_FOUND` | `200` | `200` | Anti-IDOR `BR-07` (`404`, bukan `403`) |
-| 25 | `POST /orders/{order_id}/submit` | `401` | `200` | `404 NOT_FOUND` | `200` | `200` | Transisi `DRAFT -> PENDING_PAYMENT` |
-| 26 | `POST /orders/{order_id}/apply-promo` | `401` | `200` | `404 NOT_FOUND` | `200` | `200` | Hanya saat `DRAFT` |
-| 27 | `DELETE /orders/{order_id}/promo` | `401` | `200` | `404 NOT_FOUND` | `200` | `200` | Hanya saat `DRAFT` |
-| 28 | `POST /orders/{order_id}/pay` | `401` | `200` | `404 NOT_FOUND` | `200` (atas order customer) | `200` (atas order customer) | Wajib header `Idempotency-Key`; metode `WALLET` mendebit wallet pemilik order (`order.customer_id`) |
-| 29 | `POST /orders/{order_id}/cancel` | `401` | `200` | `404 NOT_FOUND` | `200` | `200` | Hanya dari `DRAFT` atau `PENDING_PAYMENT` |
-| 30 | `POST /orders/{order_id}/status` | `401` | `403 FORBIDDEN` | `403 FORBIDDEN` | `200` (`PAID->PROCESSING`, `PROCESSING->COMPLETED`) | `200` (`PAID->PROCESSING`, `PROCESSING->COMPLETED`) | Pengecekan role `CS|ADMIN` berjalan sebelum lookup order |
-| 31 | `POST /payments/callback` | `200` (HMAC valid) / `401 WEBHOOK_SIGNATURE_INVALID` | Tidak memakai JWT (wajib HMAC) | Tidak memakai JWT (wajib HMAC) | Tidak memakai JWT (wajib HMAC) | Tidak memakai JWT (wajib HMAC) | Otentikasi murni via `X-Webhook-Signature` HMAC-SHA256 atas raw request body |
+| 22 | `POST /orders` | `401` | `201` (tanpa `customer_id`; `403` bila kirim `customer_id`) | `403 FORBIDDEN` (bila kirim `customer_id`) | `201` (wajib `customer_id` `CUSTOMER` `ACTIVE`) | `201` (wajib `customer_id` `CUSTOMER` `ACTIVE`) | `CS`/`ADMIN` tanpa `customer_id` -> `422`; target bukan `CUSTOMER` -> `404`; target `SUSPENDED` -> `403` (`IMP-07`) |
+| 23 | `GET /orders` | `401` | `200` (hanya milik sendiri) | `403 FORBIDDEN` (bila `?customer_id=<other>`) | `200` (semua order) | `200` (semua order) | Isolasi daftar `BR-07` |
+| 24 | `GET /orders/{order_id}` | `401` | `200` | `404 NOT_FOUND` | `200` | `200` | Anti-IDOR `BR-07` (disasar `BUG_IDOR_ORDER`) |
+| 25 | `POST /orders/{order_id}/submit` | `401` | `200` | `404 NOT_FOUND` | `200` | `200` | `DRAFT -> PENDING_PAYMENT` (`+15m`) |
+| 26 | `POST /orders/{order_id}/apply-promo` | `401` | `200` | `404 NOT_FOUND` | `200` | `200` | Diizinkan pada `DRAFT` & `PENDING_PAYMENT` aktif |
+| 27 | `DELETE /orders/{order_id}/promo` | `401` | `200` | `404 NOT_FOUND` | `200` | `200` | Diizinkan pada `DRAFT` & `PENDING_PAYMENT` aktif |
+| 28 | `POST /orders/{order_id}/pay` | `401` | `200` | `404 NOT_FOUND` | `200` (mendebit wallet pemilik order) | `200` (mendebit wallet pemilik order) | Wajib header `Idempotency-Key` |
+| 29 | `POST /orders/{order_id}/cancel` | `401` | `200` | `404 NOT_FOUND` | `200` | `200` | Dari `DRAFT` atau `PENDING_PAYMENT` belum expired |
+| 30 | `POST /orders/{order_id}/status` | `401` | `403 FORBIDDEN` | `403 FORBIDDEN` | `200` (`PROCESSING` / `COMPLETED`) | `200` (`PROCESSING` / `COMPLETED`) | Khusus staf `CS` & `ADMIN` |
+| 31 | `POST /payments/callback` | `200` (HMAC valid) / `401 WEBHOOK_SIGNATURE_INVALID` | Non-JWT (HMAC `X-Webhook-Signature`) | Non-JWT (HMAC `X-Webhook-Signature`) | Non-JWT (HMAC `X-Webhook-Signature`) | Non-JWT (HMAC `X-Webhook-Signature`) | Signature salah tetap dicatat di `payment_events` (`BR-13`) |
 
 ### 2.5 Invoice & Refund (`6` Endpoint)
 
-| # | Method & Path | Anonim | CUSTOMER (Sendiri) | CUSTOMER (Orang Lain) | CS | ADMIN | Catatan Otorisasi & Batas |
+| # | Method & Path | Anonim | `CUSTOMER (Sendiri)` | `CUSTOMER (Orang Lain)` | `CS` | `ADMIN` | Catatan Otorisasi & Plafon |
 |---:|---|---|---|---|---|---|---|
-| 32 | `GET /orders/{order_id}/invoice` | `401` | `200` (`text/html` bila sudah terbit; `404` bila belum bayar) | `404 NOT_FOUND` | `200` (`404` bila belum bayar) | `200` (`404` bila belum bayar) | Invoice terbit saat order mencapai `PAID` (`BR-18`) |
-| 33 | `POST /orders/{order_id}/refund` | `401` | `201` (`requested_by = customer`) | `404 NOT_FOUND` | `201` (`requested_by = cs`) | `201` (`requested_by = admin`) | Hanya dari `PAID`/`COMPLETED`, `total > 0`, `<= 7 hari` sejak `paid_at` |
+| 32 | `GET /orders/{order_id}/invoice` | `401` | `200` (`text/html` bila sudah lunas; `404` bila belum) | `404 NOT_FOUND` | `200` (`404` bila belum lunas) | `200` (`404` bila belum lunas) | Nomor `NB-YYYYMM-XXXXXX` |
+| 33 | `POST /orders/{order_id}/refund` | `401` | `201` (`requested_by = customer`) | `404 NOT_FOUND` | `201` (`requested_by = cs`) | `201` (`requested_by = admin`) | Dari `PAID`/`COMPLETED`, `total > 0`, `<= 7 hari` (`422 REFUND_WINDOW_EXPIRED` bila lewat) |
 | 34 | `GET /refunds` | `401` | `200` (hanya milik sendiri) | `403 FORBIDDEN` (bila `?customer_id=<other>`) | `200` (semua) | `200` (semua) | Isolasi koleksi `BR-07` |
 | 35 | `GET /refunds/{refund_id}` | `401` | `200` | `404 NOT_FOUND` | `200` | `200` | Anti-IDOR `BR-07` |
-| 36 | `POST /refunds/{refund_id}/approve` | `401` | `403 FORBIDDEN` | `403 FORBIDDEN` | `200` bila `amount <= 500_000` & `decided_by != requested_by`; `403 REFUND_LIMIT_EXCEEDED` bila `> 500_000`; `403 FORBIDDEN` bila pembuat sendiri | `200` tanpa batas nominal bila `decided_by != requested_by`; `403 FORBIDDEN` bila pembuat sendiri | Kombinasi `BR-19` + `BR-23` |
-| 37 | `POST /refunds/{refund_id}/reject` | `401` | `403 FORBIDDEN` | `403 FORBIDDEN` | `200` (tanpa batas nominal, wajib `reason`, `decided_by != requested_by`; `403 FORBIDDEN` bila pembuat sendiri) | `200` (wajib `reason`, `decided_by != requested_by`; `403 FORBIDDEN` bila pembuat sendiri) | Penolakan refund tidak dibatasi plafon `Rp 500.000` bagi `CS` (`ADR-012`) |
+| 36 | `POST /refunds/{refund_id}/approve` | `401` | `403 FORBIDDEN` | `403 FORBIDDEN` | `200` bila `amount <= 500_000` & `decided_by != requested_by`; `403 REFUND_LIMIT_EXCEEDED` bila `> 500_000`; `403 FORBIDDEN` bila pengaju sendiri | `200` tanpa batas nominal bila `decided_by != requested_by`; `403 FORBIDDEN` bila pengaju sendiri | Kombinasi `BR-06` + `BR-23` |
+| 37 | `POST /refunds/{refund_id}/reject` | `401` | `403 FORBIDDEN` | `403 FORBIDDEN` | `200` (tanpa batas nominal, wajib `reason`, `decided_by != requested_by`; `403 FORBIDDEN` bila pengaju sendiri) | `200` (wajib `reason`, `decided_by != requested_by`; `403 FORBIDDEN` bila pengaju sendiri) | `CS` bebas me-reject nominal `> Rp500.000` (`ADR-012`) |
 
-### 2.6 Direktori Pelanggan, Manajemen User & Audit Log (`4` Endpoint)
+### 2.6 Direktori Pelanggan CS, Manajemen User Admin, & Audit Log (`4` Endpoint)
 
-| # | Method & Path | Anonim | CUSTOMER | CS | ADMIN | Catatan |
+| # | Method & Path | Anonim | `CUSTOMER` | `CS` | `ADMIN` | Catatan |
 |---:|---|---|---|---|---|---|
-| 38 | `GET /customers` | `401` | `403 FORBIDDEN` | `200` | `200` | Direktori user ber-role `CUSTOMER` untuk pembuatan/pencarian order oleh staf |
-| 39 | `GET /admin/users` | `401` | `403 FORBIDDEN` | `403 FORBIDDEN` | `200` | Khusus `ADMIN` |
-| 40 | `PATCH /admin/users/{user_id}` | `401` | `403 FORBIDDEN` | `403 FORBIDDEN` | `200` (`403 FORBIDDEN` bila menonaktifkan atau menurunkan role diri sendiri) | Perlindungan anti-self-lockout `ADMIN` (`ADR-013`) + pencabutan token bila user target dinonaktifkan |
-| 41 | `GET /admin/audit-logs` | `401` | `403 FORBIDDEN` | `403 FORBIDDEN` | `200` | Khusus `ADMIN`; tabel append-only |
+| 38 | `GET /customers` | `401` | `403 FORBIDDEN` | `200` | `200` | Hanya menampilkan user ber-role `CUSTOMER` |
+| 39 | `GET /admin/users` | `401` | `403 FORBIDDEN` | `403 FORBIDDEN` | `200` | Khusus `ADMIN` (tanpa `password_hash`) |
+| 40 | `PATCH /admin/users/{user_id}` | `401` | `403 FORBIDDEN` | `403 FORBIDDEN` | `200` (`403 FORBIDDEN` bila menurunkan role atau men-`SUSPENDED` diri sendiri) | Anti-self-lockout `ADR-013` (`IMP-05`) |
+| 41 | `GET /admin/audit-logs` | `401` | `403 FORBIDDEN` | `403 FORBIDDEN` | `200` | Khusus `ADMIN` (append-only `BR-10`) |
 
-### 2.7 Test Hooks & Bug Injection (`8` Endpoint)
+### 2.7 Testability Hooks & Bug Injection (`8` Endpoint)
 
-Seluruh endpoint `/test/*` **tidak memeriksa JWT**, melainkan diperiksa oleh dependency `verify_test_access`:
-- Bila `APP_ENV in {"production", "demo"}` **ATAU** `TEST_SECRET` kosong **ATAU** header `X-Test-Secret` hilang/tidak cocok (`hmac.compare_digest`), server selalu mengembalikan **`404 NOT_FOUND`** (menyembunyikan keberadaan endpoint).
-
-| # | Method & Path | Tanpa / Salah `X-Test-Secret` | `APP_ENV` = `production` / `demo` | `X-Test-Secret` Valid (`local` / `test` / `ci`) |
-|---:|---|---|---|---|
-| 42 | `POST /test/reset` | `404 NOT_FOUND` | `404 NOT_FOUND` | `200` |
-| 43 | `POST /test/seed` | `404 NOT_FOUND` | `404 NOT_FOUND` | `200` |
-| 44 | `POST /test/clock` | `404 NOT_FOUND` | `404 NOT_FOUND` | `200` |
-| 45 | `POST /test/run-expiry` | `404 NOT_FOUND` | `404 NOT_FOUND` | `200` |
-| 46 | `POST /test/payment-mode` | `404 NOT_FOUND` | `404 NOT_FOUND` | `200` |
-| 47 | `GET /test/invariants` | `404 NOT_FOUND` | `404 NOT_FOUND` | `200` |
-| 48 | `GET /test/bugs` | `404 NOT_FOUND` | `404 NOT_FOUND` | `200` |
-| 49 | `POST /test/bugs` | `404 NOT_FOUND` | `404 NOT_FOUND` | `200` |
+Seluruh endpoint `/test/*` (`POST /test/reset`, `POST /test/seed`, `POST /test/clock`, `POST /test/run-expiry`, `POST /test/payment-mode`, `GET /test/invariants`, `GET /test/bugs`, `POST /test/bugs`) diperiksa oleh `require_test_access`:
+- Bila `APP_ENV in {"production", "demo"}` **ATAU** header `X-Test-Secret` hilang/salah -> selalu **`404 NOT_FOUND`** (tidak pernah `401`/`403`).
+- Bila environment uji (`development`/`test`/`ci`) & `X-Test-Secret` cocok -> **`200 OK`**.
 
 ---
 
-## 3. Matriks Kontrol Akses Halaman UI Next.js (`15` Rute)
+## 3. Matriks RBAC Rute Halaman UI Next.js (`16` Rute)
 
-Di sisi frontend (`RoleGuard` + `AuthProvider`), user yang belum login diarahkan ke `/login?next=<path>`, sedangkan user yang sudah login namun **tidak memiliki role yang diizinkan** ditampilkan komponen **Halaman `403 Akses Ditolak` eksplisit** (`data-testid="auth-forbidden-state"`, bukan redirect diam-diam, sesuai `ADR-017`).
+Sesuai `ADR-017` & [`docs/UI_FLOWS.md`](./UI_FLOWS.md), user yang sudah login namun membuka URL milik role lain ditampilkan halaman **`403 FORBIDDEN` eksplisit** (`data-testid="forbidden-page-view"`, bukan redirect diam-diam).
 
-| # | Path Halaman UI | Anonim | CUSTOMER | CS | ADMIN | Catatan Perilaku UI |
-|---:|---|---|---|---|---|---|
-| 1 | `/` | Redirect `/login` | Redirect `/catalog` | Redirect `/cs/orders` | Redirect `/admin/products` | Landing router berbasis role |
-| 2 | `/login` | Render form login | Redirect ke beranda role | Redirect ke beranda role | Redirect ke beranda role | Sanitasi `?next=` via `resolvePostLoginTarget` (`LSN-005`) |
-| 3 | `/register` | Render form registrasi | Redirect `/catalog` | Redirect `/cs/orders` | Redirect `/admin/products` | Registrasi mandiri khusus akun `CUSTOMER` |
-| 4 | `/catalog` | Redirect `/login` | Render katalog + tombol keranjang/order | Render katalog (mode baca) | Render katalog (termasuk badge nonaktif) | Semua role terautentikasi boleh melihat katalog |
-| 5 | `/catalog/[id]` | Redirect `/login` | Render detail aktif (`404` bila nonaktif) | Render detail aktif (`404` bila nonaktif) | Render detail aktif & nonaktif | Mengikuti visibilitas `GET /products/{id}` |
-| 6 | `/wallet` | Redirect `/login` | Render saldo, top-up & mutasi ledger | **Halaman `403` Eksplisit** | **Halaman `403` Eksplisit** | Khusus `CUSTOMER` |
-| 7 | `/orders` | Redirect `/login` | Render daftar order milik sendiri | **Halaman `403` Eksplisit** (gunakan `/cs/orders`) | **Halaman `403` Eksplisit** (gunakan `/cs/orders`) | Portal order mandiri `CUSTOMER` |
-| 8 | `/orders/[id]` | Redirect `/login` | Render detail order sendiri (`404` bila milik orang lain) | Render detail + kontrol transisi status | Render detail + kontrol transisi status | Mendukung seluruh role; tombol aksi menyesuaikan role & status |
-| 9 | `/refunds` | Redirect `/login` | Render daftar refund milik sendiri | **Halaman `403` Eksplisit** (gunakan `/cs/refunds`) | **Halaman `403` Eksplisit** (gunakan `/cs/refunds`) | Portal pantau refund `CUSTOMER` |
-| 10 | `/cs/customers` | Redirect `/login` | **Halaman `403` Eksplisit** | Render direktori pelanggan & buat order | Render direktori pelanggan & buat order | Area operasional `CS` & `ADMIN` |
-| 11 | `/cs/orders` | Redirect `/login` | **Halaman `403` Eksplisit** | Render antrean seluruh order | Render antrean seluruh order | Area operasional `CS` & `ADMIN` |
-| 12 | `/cs/refunds` | Redirect `/login` | **Halaman `403` Eksplisit** | Render antrean approval refund (`<= Rp 500.000` approve, bebas reject) | Render antrean approval refund (tanpa batas nominal) | Menampilkan blokir/error bila `requested_by == user.id` |
-| 13 | `/admin/products` | Redirect `/login` | **Halaman `403` Eksplisit** | **Halaman `403` Eksplisit** | Render CRUD produk | Khusus `ADMIN` |
-| 14 | `/admin/promos` | Redirect `/login` | **Halaman `403` Eksplisit** | **Halaman `403` Eksplisit** | Render CRUD promo | Khusus `ADMIN` |
-| 15 | `/admin/users` & `/admin/audit-logs` | Redirect `/login` | **Halaman `403` Eksplisit** | **Halaman `403` Eksplisit** | Render manajemen user / tabel audit log | Khusus `ADMIN` (2 rute terpisah di bawah `/admin/*`: `/admin/users` dan `/admin/audit-logs`, menjadikan total `16` page file termasuk `/`) |
+| # | URL Halaman | Anonim | `CUSTOMER` | `CS` | `ADMIN` |
+|---:|---|---|---|---|---|
+| 1 | `/` | Redirect `/login` | Redirect `/catalog` | Redirect `/cs/customers` | Redirect `/admin/products` |
+| 2 | `/login` | `200` Form Login | Redirect `/catalog` | Redirect `/cs/customers` | Redirect `/admin/products` |
+| 3 | `/register` | `200` Form Register | `200` Form Register | `200` Form Register | `200` Form Register |
+| 4 | `/catalog` | Redirect `/login` | **Diizinkan** | **Halaman 403 (`forbidden-page-view`)** | **Halaman 403 (`forbidden-page-view`)** |
+| 5 | `/catalog/[id]` | Redirect `/login` | **Diizinkan** (`404` bila produk nonaktif) | **Halaman 403 (`forbidden-page-view`)** | **Halaman 403 (`forbidden-page-view`)** |
+| 6 | `/orders` | Redirect `/login` | **Diizinkan** | **Halaman 403 (`forbidden-page-view`)** | **Halaman 403 (`forbidden-page-view`)** |
+| 7 | `/orders/[id]` | Redirect `/login` | **Diizinkan** (milik sendiri; `404` milik orang lain `BR-07`) | **Diizinkan** (semua order) | **Diizinkan** (semua order) |
+| 8 | `/wallet` | Redirect `/login` | **Diizinkan** | **Halaman 403 (`forbidden-page-view`)** | **Halaman 403 (`forbidden-page-view`)** |
+| 9 | `/refunds` | Redirect `/login` | **Diizinkan** | **Halaman 403 (`forbidden-page-view`)** | **Halaman 403 (`forbidden-page-view`)** |
+| 10 | `/cs/customers` | Redirect `/login` | **Halaman 403 (`forbidden-page-view`)** | **Diizinkan** | **Diizinkan** |
+| 11 | `/cs/orders` | Redirect `/login` | **Halaman 403 (`forbidden-page-view`)** | **Diizinkan** | **Diizinkan** |
+| 12 | `/cs/refunds` | Redirect `/login` | **Halaman 403 (`forbidden-page-view`)** | **Diizinkan** (approve `<= Rp500rb`) | **Diizinkan** (approve tanpa batas) |
+| 13 | `/admin/products` | Redirect `/login` | **Halaman 403 (`forbidden-page-view`)** | **Halaman 403 (`forbidden-page-view`)** | **Diizinkan** |
+| 14 | `/admin/promos` | Redirect `/login` | **Halaman 403 (`forbidden-page-view`)** | **Halaman 403 (`forbidden-page-view`)** | **Diizinkan** |
+| 15 | `/admin/users` | Redirect `/login` | **Halaman 403 (`forbidden-page-view`)** | **Halaman 403 (`forbidden-page-view`)** | **Diizinkan** |
+| 16 | `/admin/audit-logs` | Redirect `/login` | **Halaman 403 (`forbidden-page-view`)** | **Halaman 403 (`forbidden-page-view`)** | **Diizinkan** |

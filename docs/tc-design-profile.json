@@ -1,0 +1,57 @@
+{
+  "schema_version": "1.0.0",
+  "project": "NusaBill",
+  "stage": "Tahap B — Formal Test Design & Automation",
+  "source_of_truth": "docs/TC_DESIGN_ADVISOR.md",
+  "approved_by": "Project Owner",
+  "approved_date": "2026-12-30",
+  "summary": {
+    "mandatory_answered": 16,
+    "mandatory_total": 16,
+    "optional_answered": 8,
+    "optional_total": 8,
+    "all_mandatory_complete": true,
+    "missing_mandatory": [],
+    "average_sharpness": 4.0,
+    "profile_classification": "Profil: Exhaustive Zero-Gap (Ketajaman Maksimal, Mitigasi Biaya CI via 3-Tier Gate)",
+    "estimated_tc_counts": {
+      "total": 333,
+      "api_and_unit": 292,
+      "e2e_ui": 24,
+      "k6_and_ci_meta": 17
+    },
+    "option_distribution": {
+      "A": 0,
+      "B": 0,
+      "C": 0,
+      "D": 24,
+      "DEFER": 0
+    }
+  },
+  "decisions": [
+    { "id": "Q01", "phase": "Fase 0–1", "mandatory": true, "selected_option": "D", "label": "Contract Strict + OpenAPI Fuzzing & DB Trigger Proof", "estimated_tc": "~14 TC", "layers": "API + Unit + Schemathesis" },
+    { "id": "Q02", "phase": "Fase 2", "mandatory": true, "selected_option": "D", "label": "Exhaustive Auth Input Matrix + Unicode/Injection Payloads", "estimated_tc": "~18 TC", "layers": "API" },
+    { "id": "Q03", "phase": "Fase 2", "mandatory": false, "selected_option": "D", "label": "Full Lifecycle + Virtual Clock 7-Day Expiry Boundary", "estimated_tc": "~12 TC", "layers": "API" },
+    { "id": "Q04", "phase": "Fase 3", "mandatory": true, "selected_option": "D", "label": "Pairwise Query Combinatorics (category x search x active x sort x page)", "estimated_tc": "~16 TC", "layers": "API" },
+    { "id": "Q05", "phase": "Fase 3", "mandatory": false, "selected_option": "D", "label": "Full Schema, Audit Trail Verification & Re-Activation Cycle", "estimated_tc": "~13 TC", "layers": "API" },
+    { "id": "Q06", "phase": "Fase 4", "mandatory": true, "selected_option": "D", "label": "Exhaustive Multi-User UTC Boundary + Failed-Tx Non-Accumulation Proof", "estimated_tc": "~14 TC", "layers": "API" },
+    { "id": "Q07", "phase": "Fase 4", "mandatory": false, "selected_option": "D", "label": "Parallel Same-Key Race + Full Ledger Entry Verification", "estimated_tc": "~9 TC", "layers": "API" },
+    { "id": "Q08", "phase": "Fase 4", "mandatory": true, "selected_option": "D", "label": "API Parallel Burst + Dedicated k6 concurrency-pay Stress Scenario", "estimated_tc": "~10 TC", "layers": "API + k6" },
+    { "id": "Q09", "phase": "Fase 5", "mandatory": true, "selected_option": "D", "label": "Exhaustive Order Creation + Duplicate Product Line & Notes Boundary", "estimated_tc": "~16 TC", "layers": "API" },
+    { "id": "Q10", "phase": "Fase 5", "mandatory": true, "selected_option": "D", "label": "Exhaustive 10 x 10 (100 Sel) API + Unit Property Proof", "estimated_tc": "~25 TC + 100-cell parameterized", "layers": "API + Unit" },
+    { "id": "Q11", "phase": "Fase 5", "mandatory": true, "selected_option": "D", "label": "Batch Multi-Order Expiry Sweep & Idempotent Re-Run", "estimated_tc": "~11 TC", "layers": "API" },
+    { "id": "Q12", "phase": "Fase 6", "mandatory": true, "selected_option": "D", "label": "Admin Promo Schema BVA (1..10000 bps) + Replacement Promo Recalculation", "estimated_tc": "~14 TC", "layers": "API" },
+    { "id": "Q13", "phase": "Fase 6", "mandatory": true, "selected_option": "D", "label": "Full Multi-Condition Priority & Case-Insensitive Code Normalization", "estimated_tc": "~15 TC", "layers": "API" },
+    { "id": "Q14", "phase": "Fase 6", "mandatory": false, "selected_option": "D", "label": "Parallel Promo Race + Callback Delayed Quota Exhaustion", "estimated_tc": "~9 TC", "layers": "API" },
+    { "id": "Q15", "phase": "Fase 7", "mandatory": true, "selected_option": "D", "label": "Simultaneous Same-Key & Different-Key Parallel Pay Contention", "estimated_tc": "~11 TC", "layers": "API" },
+    { "id": "Q16", "phase": "Fase 7", "mandatory": true, "selected_option": "D", "label": "Parallel Cancel-vs-Callback Race + Insufficient Balance at Callback Time", "estimated_tc": "~14 TC", "layers": "API" },
+    { "id": "Q17", "phase": "Fase 8", "mandatory": false, "selected_option": "D", "label": "API + Visual/DOM Print Rendering Check di Playwright UI", "estimated_tc": "~10 TC", "layers": "API + E2E" },
+    { "id": "Q18", "phase": "Fase 8", "mandatory": true, "selected_option": "D", "label": "Parallel Duplicate Refund Request Contention", "estimated_tc": "~14 TC", "layers": "API" },
+    { "id": "Q19", "phase": "Fase 8", "mandatory": true, "selected_option": "D", "label": "Decision Table Lengkap + Parallel Double-Approve Contention", "estimated_tc": "~15 TC", "layers": "API" },
+    { "id": "Q20", "phase": "Fase 9", "mandatory": true, "selected_option": "D", "label": "Full AUTHZ_MATRIX + Mid-Session Deactivation Sweep", "estimated_tc": "~22 TC data-driven", "layers": "API" },
+    { "id": "Q21", "phase": "Fase 9", "mandatory": false, "selected_option": "D", "label": "Audit Pagination BVA + Promosi Role (CUSTOMER -> CS) Wallet Behaviour", "estimated_tc": "~12 TC", "layers": "API" },
+    { "id": "Q22", "phase": "Fase 10–11", "mandatory": false, "selected_option": "D", "label": "Full Suite Re-Run per Mutant + Mutation Kill Matrix Report Generator", "estimated_tc": "~12 TC meta/CI", "layers": "API + E2E + CI" },
+    { "id": "Q23", "phase": "Fase 12", "mandatory": true, "selected_option": "D", "label": "Full Blueprint + Visual Snapshot Masking & axe-core Accessibility (~22 TC)", "estimated_tc": "~22 TC", "layers": "E2E" },
+    { "id": "Q24", "phase": "Fase 13", "mandatory": false, "selected_option": "D", "label": "Full k6 (+ stress & soak) + Before/After BUG_SLOW_CATALOG / Tuning Benchmark Story", "estimated_tc": "~5 skrip k6 + 5 TC", "layers": "k6 + API" }
+  ]
+}
