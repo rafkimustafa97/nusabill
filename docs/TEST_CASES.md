@@ -459,7 +459,7 @@
 
 | TC-ID | Ref | Kelompok Endpoint & Profil Pemanggil | Cakupan Endpoint Konkret | Hasil Diharapkan (`HTTP` & `code`) | Prio | Layer |
 |---|---|---|---|---|---|---|
-| `TC-RBAC-001` | `SPEC §2` | **Anonim Sweep (`36` Endpoint Bearer Terproteksi)** | Seluruh endpoint selain `/health`, `/version`, `/auth/register|login|refresh|logout`, `/payments/callback`, `/test/*` dipanggil tanpa token | Seluruh **`36` endpoint** menolak dengan **`401 UNAUTHORIZED`** | `P0` | `API` |
+| `TC-RBAC-001` | `SPEC §2` | **Anonim Sweep (`34` Endpoint Bearer Terproteksi; `34 + 15 = 49` Operasi)** | Seluruh endpoint selain `/health`, `/version`, `/auth/register|login|refresh|logout`, `/payments/callback`, dan `8` `/test/*` dipanggil tanpa token | Seluruh **`34` endpoint** menolak dengan **`401 UNAUTHORIZED`** | `P0` | `API` |
 | `TC-RBAC-002` | `BR-07` | **Anti-IDOR `GET /orders/{id}` Milik Pelanggan Lain** *(Penangkap utama `BUG_IDOR_ORDER`)* | `Customer A` memanggil `GET /orders/{order_milik_Customer_B}` | Wajib **`404 NOT_FOUND`** (tidak pernah `200` dan tidak `403`!) | `P0` | `API` |
 | `TC-RBAC-003` | `BR-07` | **Anti-IDOR Mutasi Order Milik Pelanggan Lain (`6` Endpoint)** | `Customer A` memanggil `submit`, `apply-promo`, `DELETE promo`, `pay`, `cancel`, dan `refund` pada `order_id` milik `Customer B` | Seluruh **`6` endpoint** menolak dengan **`404 NOT_FOUND`** tanpa mengubah state order `Customer B` | `P0` | `API` |
 | `TC-RBAC-004` | `BR-07` | **Anti-IDOR Dokumen Invoice & Detail Refund Milik Pelanggan Lain (`2` Endpoint)** | `Customer A` memanggil `GET /orders/{order_B}/invoice` dan `GET /refunds/{refund_B}` | Keduanya menolak dengan **`404 NOT_FOUND`** | `P0` | `API` |

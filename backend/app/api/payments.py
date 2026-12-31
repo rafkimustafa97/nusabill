@@ -7,7 +7,7 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.errors import AppError
+from app.core.errors import AppError, sanitize_validation_errors
 from app.schemas.payment import PaymentCallbackRequest, PaymentCallbackResponse
 from app.services.payment_service import (
     process_fake_gateway_callback,
@@ -54,7 +54,7 @@ async def handle_payment_callback(
             code="VALIDATION_ERROR",
             message="Payment callback payload validation failed.",
             status_code=422,
-            details={"errors": exc.errors()},
+            details={"errors": sanitize_validation_errors(exc.errors())},
         ) from exc
 
     return process_fake_gateway_callback(

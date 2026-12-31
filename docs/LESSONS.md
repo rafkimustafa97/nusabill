@@ -170,3 +170,17 @@ Dokumen ini adalah catatan sejarah rekayasa (*engineering track record*) proyek 
   3. Memverifikasi seluruh suite `pytest` backend (`194 passed`) dan seluruh suite Playwright API `npm run test:api` (`111 passed`, `0 failed`).
 - **Aturan Baru:** Setiap endpoint *create* yang mendukung `Idempotency-Key` pada entitas yang belum ada (`INSERT`) wajib menserialisasi pemeriksaan `existing` di bawah row lock entitas induk (`User`/`Wallet` pemilik) DAN menyertakan fallback tangkapan `IntegrityError` pada constraint unik idempotensi agar balapan paralel selalu idempoten (`2xx` atau `409 IDEMPOTENCY_CONFLICT`) dan tidak pernah bocor sebagai `500`.
 - **Cara Mencegah:** Sertakan skenario *N-way parallel same-key race* (`Promise.all` / `Barrier`) pada setiap endpoint yang menerima header `Idempotency-Key`.
+
+---
+
+## LSN-013: `ValidationError.errors()` Mentah pada Pydantic v2 Menyebabkan Crash `500` Saat `@field_validator` Melempar `ValueError`
+- **Tanggal:** 2026-12-31
+- **Fase / Konteks:** Tahap B (`Fase B4-5`) — Eksekusi perdana `TC-PAY-025` (`tests/api/specs/07-gateway-modes-and-callbacks.serial.spec.ts`)
+- **Temuan (Kejadian):** Mengirim payload webhook `POST /payments/callback` ber-signature HMAC valid tetapi memiliki `provider_event_id: "   "` (hanya spasi) mengembalikan **`500 INTERNAL_ERROR`** alih-alih **`422 VALIDATION_ERROR`**.
+- **Akar Masalah:** Karena `handle_payment_callback` (`backend/app/api/payments.py`) harus membaca `raw_body = await request.body()` lebih dulu demi verifikasi HMAC raw bytes, endpoint tersebut memanggil `PaymentCallbackRequest.model_validate(parsed_json)` secara manual dan menangkap `pydantic.ValidationError` lalu meneruskan `details={"errors": exc.errors()}` ke `AppError`. Pada Pydantic v2, kegagalan di dalam `@field_validator` menyisipkan objek Python hidup `ctx={"error": ValueError("Field cannot be blank.")}` di dalam `exc.errors()`, sehingga `JSONResponse` melempar `TypeError: Object of type ValueError is not JSON serializable` (berbeda dari `RequestValidationError` global di `errors.py` yang sudah menyaring hanya `loc`, `msg`, `type`).
+- **Perbaikan yang Diterapkan & Bukti Verifikasi:**
+  1. Menambahkan test regresi `test_lsn_013_regression_webhook_callback_custom_validator_error_returns_422_not_500` di `backend/tests/test_stage_b_defense_proofs.py` dan membuktikan kegagalannya (`500 != 422`) sebelum perbaikan (`AGENTS.md` #9).
+  2. Mengekstrak helper tunggal `sanitize_validation_errors()` di `backend/app/core/errors.py` dan menggunakannya baik di `handle_validation_error` maupun di `handle_payment_callback` (`backend/app/api/payments.py`).
+  3. Memverifikasi ulang seluruh suite `pytest` backend (`196 passed`) dan seluruh suite Playwright API `npm run test:api` (`146 passed`, `0 failed`).
+- **Aturan Baru:** Jangan pernah memasukkan keluaran mentah `pydantic.ValidationError.errors()` langsung ke `JSONResponse` atau `AppError.details`; selalu lewati melalui `sanitize_validation_errors()` (atau `exc.errors(include_context=False)`) agar objek exception Python di dalam `ctx` tidak memicu `500 TypeError`.
+- **Cara Mencegah:** Setiap endpoint yang memanggil `BaseModel.model_validate()` secara manual wajib diuji dengan input yang memicu custom `@field_validator` / `@model_validator` (`ValueError`), bukan hanya pelanggaran tipe bawaan.

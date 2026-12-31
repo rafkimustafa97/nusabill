@@ -550,3 +550,194 @@ def test_lsn_012_regression_parallel_create_order_same_idempotency_key_serialize
             cleanup_db.commit()
         finally:
             cleanup_db.close()
+
+
+# ---------------------------------------------------------------------------
+# TC-PAY-014 & TC-PAY-015 DB-Level Forensic & provider_ref Lookup Proof
+# ---------------------------------------------------------------------------
+
+
+def test_tc_pay_014_and_015_db_provider_ref_lookup_and_invalid_signature_forensic_row() -> None:
+    """TC-PAY-014 & TC-PAY-015: Prove callback lookup via DB `provider_ref` (without attempt_id) and DB persistence of `signature_valid=False`."""
+    import json
+
+    from sqlalchemy import delete, select
+
+    from app.core.payment_mode import FakePaymentMode, payment_gateway_state
+    from app.core.security import create_access_token
+    from app.models.billing import Invoice
+    from app.models.catalog import Product
+    from app.models.order import OrderItem
+    from app.models.payment import PaymentAttempt
+    from app.services.payment_service import compute_webhook_signature
+    from app.services.wallet_service import credit_wallet_in_tx
+
+    app = create_app()
+    db = SessionLocal()
+    cust = _make_user(db, role=UserRole.CUSTOMER)
+    credit_wallet_in_tx(
+        db,
+        user_id=cust.id,
+        amount=100_000,
+        ledger_type=LedgerType.TOPUP,
+        ref_type=LedgerRefType.PAYMENT_ATTEMPT,
+        ref_id=uuid.uuid4(),
+        description="Seeded funds for TC-PAY-014/015 DB test",
+    )
+    product = db.scalar(select(Product).where(Product.sku == "PULSA-REG-50K"))
+    assert product is not None
+    db.commit()
+    token, _ = create_access_token(user_id=cust.id, role=cust.role)
+    cust_id = cust.id
+    prod_id = product.id
+    db.close()
+
+    prev_mode = payment_gateway_state.get_mode()
+    payment_gateway_state.set_mode(FakePaymentMode.DELAYED_CALLBACK)
+    try:
+        with TestClient(app) as client:
+            ord_res = client.post(
+                "/orders",
+                headers={"Authorization": f"Bearer {token}"},
+                json={"items": [{"product_id": str(prod_id), "qty": 1}]},
+            )
+            assert ord_res.status_code == 201
+            order_id = uuid.UUID(ord_res.json()["id"])
+
+            pay_res = client.post(
+                f"/orders/{order_id}/pay",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Idempotency-Key": f"db-pay014-{order_id}",
+                },
+            )
+            assert pay_res.status_code == 200
+            attempt_id = uuid.UUID(pay_res.json()["attempt_id"])
+
+            inspect_db = SessionLocal()
+            try:
+                attempt = inspect_db.get(PaymentAttempt, attempt_id)
+                assert attempt is not None
+                assert attempt.provider_ref is not None
+                provider_ref = attempt.provider_ref
+            finally:
+                inspect_db.close()
+
+            # TC-PAY-015: Send invalid signature -> 401 AND row committed in `payment_events` with signature_valid=False
+            bad_evt_id = f"db-bad-sig-{uuid.uuid4().hex[:10]}"
+            bad_cb = client.post(
+                "/payments/callback",
+                headers={"X-Webhook-Signature": "deadbeef"},
+                json={
+                    "provider_event_id": bad_evt_id,
+                    "provider_ref": provider_ref,
+                    "status": "PAID",
+                },
+            )
+            assert bad_cb.status_code == 401
+            assert bad_cb.json()["code"] == "WEBHOOK_SIGNATURE_INVALID"
+
+            verify_db = SessionLocal()
+            try:
+                stored_bad = verify_db.scalar(
+                    select(PaymentEvent).where(PaymentEvent.provider_event_id == bad_evt_id)
+                )
+                assert stored_bad is not None
+                assert stored_bad.signature_valid is False
+                assert stored_bad.processing_result == "REJECTED_INVALID_SIGNATURE"
+                assert stored_bad.attempt_id == attempt_id
+            finally:
+                verify_db.close()
+
+            # TC-PAY-014: Settle using ONLY `provider_ref` (no `attempt_id`) + `sha256=<hex>` prefix
+            good_raw = json.dumps(
+                {
+                    "provider_event_id": f"db-good-ref-{uuid.uuid4().hex[:10]}",
+                    "provider_ref": provider_ref,
+                    "status": "PAID",
+                }
+            ).encode("utf-8")
+            good_sig = f"sha256={compute_webhook_signature(good_raw)}"
+            good_cb = client.post(
+                "/payments/callback",
+                content=good_raw,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Webhook-Signature": good_sig,
+                },
+            )
+            assert good_cb.status_code == 200
+            assert good_cb.json()["processing_result"] == "PROCESSED_PAID"
+            assert good_cb.json()["order_status"] == "PAID"
+    finally:
+        payment_gateway_state.set_mode(prev_mode)
+        cleanup_db = SessionLocal()
+        try:
+            orders = list(
+                cleanup_db.scalars(select(Order.id).where(Order.user_id == cust_id)).all()
+            )
+            wallets = list(
+                cleanup_db.scalars(select(Wallet.id).where(Wallet.user_id == cust_id)).all()
+            )
+            attempts = list(
+                cleanup_db.scalars(
+                    select(PaymentAttempt.id).where(PaymentAttempt.user_id == cust_id)
+                ).all()
+            )
+            if attempts:
+                cleanup_db.execute(
+                    text("ALTER TABLE payment_events DISABLE TRIGGER trg_payment_events_append_only")
+                )
+                cleanup_db.execute(
+                    delete(PaymentEvent).where(PaymentEvent.attempt_id.in_(attempts))
+                )
+                cleanup_db.execute(
+                    text("ALTER TABLE payment_events ENABLE TRIGGER trg_payment_events_append_only")
+                )
+                cleanup_db.execute(
+                    delete(PaymentAttempt).where(PaymentAttempt.id.in_(attempts))
+                )
+            if wallets:
+                cleanup_db.execute(
+                    text("ALTER TABLE wallet_ledger DISABLE TRIGGER trg_wallet_ledger_immutable")
+                )
+                cleanup_db.execute(
+                    delete(WalletLedger).where(WalletLedger.wallet_id.in_(wallets))
+                )
+                cleanup_db.execute(
+                    text("ALTER TABLE wallet_ledger ENABLE TRIGGER trg_wallet_ledger_immutable")
+                )
+                cleanup_db.execute(delete(Wallet).where(Wallet.id.in_(wallets)))
+            if orders:
+                cleanup_db.execute(delete(Invoice).where(Invoice.order_id.in_(orders)))
+                cleanup_db.execute(delete(OrderItem).where(OrderItem.order_id.in_(orders)))
+                cleanup_db.execute(delete(Order).where(Order.id.in_(orders)))
+            cleanup_db.execute(delete(User).where(User.id == cust_id))
+            cleanup_db.commit()
+        finally:
+            cleanup_db.close()
+
+
+def test_lsn_013_regression_webhook_callback_custom_validator_error_returns_422_not_500() -> None:
+    """LSN-013 / TC-PAY-025: Validly signed callback failing a Pydantic @field_validator must return 422 VALIDATION_ERROR, never 500 TypeError on ctx.error."""
+    import json
+
+    from app.services.payment_service import compute_webhook_signature
+
+    app = create_app()
+    raw_body = json.dumps({"provider_event_id": "   ", "status": "PAID"}).encode("utf-8")
+    sig = compute_webhook_signature(raw_body)
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        res = client.post(
+            "/payments/callback",
+            content=raw_body,
+            headers={
+                "Content-Type": "application/json",
+                "X-Webhook-Signature": sig,
+            },
+        )
+        assert res.status_code == 422, f"Expected 422, got {res.status_code}: {res.text}"
+        body = res.json()
+        assert body["code"] == "VALIDATION_ERROR"
+        assert isinstance(body["details"]["errors"], list)

@@ -50,6 +50,20 @@ def build_error_payload(
     }
 
 
+def sanitize_validation_errors(raw_errors: Any) -> list[dict[str, Any]]:
+    """Strip non-JSON-serializable Pydantic v2 `ctx.error` objects from ValidationError entries."""
+    sanitized: list[dict[str, Any]] = []
+    for err in raw_errors:
+        sanitized.append(
+            {
+                "loc": list(err.get("loc", ())),
+                "msg": str(err.get("msg", "")),
+                "type": str(err.get("type", "")),
+            }
+        )
+    return sanitized
+
+
 def _attach_request_id(request: Request, response: JSONResponse) -> JSONResponse:
     """Guarantee X-Request-Id header is present even on unhandled exception responses."""
     request_id = getattr(request.state, "request_id", None)
@@ -74,21 +88,12 @@ def register_exception_handlers(app: FastAPI) -> None:
         request: Request,
         exc: RequestValidationError,
     ) -> JSONResponse:
-        sanitized_errors: list[dict[str, Any]] = []
-        for err in exc.errors():
-            sanitized_errors.append(
-                {
-                    "loc": list(err.get("loc", ())),
-                    "msg": err.get("msg", ""),
-                    "type": err.get("type", ""),
-                }
-            )
         response = JSONResponse(
             status_code=422,
             content=build_error_payload(
                 code="VALIDATION_ERROR",
                 message="Request validation failed.",
-                details={"errors": sanitized_errors},
+                details={"errors": sanitize_validation_errors(exc.errors())},
             ),
         )
         return _attach_request_id(request, response)
