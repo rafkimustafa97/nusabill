@@ -89,7 +89,7 @@
 | `FR-029` | Pembacaan Jejak Audit Immutable (`GET /admin/audit-logs`) | `TC-SYS-010`, `TC-ADM-010..012`, `TC-RBAC-008`, `TC-RBAC-010`, `TC-E2E-013` | `AUTOMATED_B4_5 (PASS)` |
 | `FR-030` | Endpoint Determinisme Pengujian (`/test/*`) | `TC-RBAC-014..016`, `TC-META-001..004` | `AUTOMATED_B4_1 (PASS)` |
 | `FR-031` | Feature Flag Bug Injection (`BUG_*`) | `TC-META-003..012` | `DESIGNED` |
-| `FR-032` | Antarmuka Pengguna Multi-Role Next.js (`16` Rute + BFF `httpOnly` + `LSN-005` + Mobile + A11y) | `TC-RBAC-022`, `TC-E2E-001..024` | `DESIGNED` |
+| `FR-032` | Antarmuka Pengguna Multi-Role Next.js (`16` Rute + BFF `httpOnly` + `LSN-005` + Mobile + A11y) | `TC-RBAC-022`, `TC-E2E-001..024` | `AUTOMATED_B5_1 (PARTIAL — 8/24 Core @smoke & @rbac PASS; 16 @regression di B5-2)` |
 
 ---
 

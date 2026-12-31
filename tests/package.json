@@ -5,7 +5,9 @@
   "description": "NusaBill Stage B QA Automation Suite (Playwright TypeScript API & E2E)",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test:api": "playwright test --project=api-parallel --project=api-serial"
+    "test:api": "playwright test --project=api-parallel --project=api-serial",
+    "test:e2e": "playwright test --project=e2e-setup --project=e2e-chromium",
+    "test:smoke": "playwright test --project=e2e-setup --project=e2e-chromium --grep @smoke"
   },
   "devDependencies": {
     "@playwright/test": "^1.51.1",
