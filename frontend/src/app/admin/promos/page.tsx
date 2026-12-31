@@ -203,10 +203,14 @@ function AdminPromosContent() {
           className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4"
         >
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label
+              htmlFor="admin-promos-code-input"
+              className="block text-xs font-medium text-slate-700"
+            >
               Kode Promo
             </label>
             <input
+              id="admin-promos-code-input"
               type="text"
               required
               data-testid="admin-promos-code-input"
@@ -218,10 +222,14 @@ function AdminPromosContent() {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label
+              htmlFor="admin-promos-type-select"
+              className="block text-xs font-medium text-slate-700"
+            >
               Tipe Diskon
             </label>
             <select
+              id="admin-promos-type-select"
               data-testid="admin-promos-type-select"
               value={discountType}
               onChange={(e) => {
@@ -239,12 +247,16 @@ function AdminPromosContent() {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label
+              htmlFor="admin-promos-value-input"
+              className="block text-xs font-medium text-slate-700"
+            >
               {discountType === "PERCENT"
                 ? "Nilai (bps, 1000 = 10%)"
                 : "Nilai Potongan (Rp)"}
             </label>
             <input
+              id="admin-promos-value-input"
               type="number"
               required
               data-testid="admin-promos-value-input"
@@ -255,10 +267,14 @@ function AdminPromosContent() {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label
+              htmlFor="admin-promos-max-discount-input"
+              className="block text-xs font-medium text-slate-700"
+            >
               Maks Diskon Rp (Khusus PERCENT)
             </label>
             <input
+              id="admin-promos-max-discount-input"
               type="number"
               disabled={discountType === "FIXED"}
               data-testid="admin-promos-max-discount-input"
@@ -270,10 +286,14 @@ function AdminPromosContent() {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label
+              htmlFor="admin-promos-min-spend-input"
+              className="block text-xs font-medium text-slate-700"
+            >
               Minimum Belanja (Rp)
             </label>
             <input
+              id="admin-promos-min-spend-input"
               type="number"
               required
               data-testid="admin-promos-min-spend-input"
@@ -284,10 +304,14 @@ function AdminPromosContent() {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label
+              htmlFor="admin-promos-quota-input"
+              className="block text-xs font-medium text-slate-700"
+            >
               Kuota
             </label>
             <input
+              id="admin-promos-quota-input"
               type="number"
               required
               data-testid="admin-promos-quota-input"
@@ -298,10 +322,14 @@ function AdminPromosContent() {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label
+              htmlFor="admin-promos-valid-from-input"
+              className="block text-xs font-medium text-slate-700"
+            >
               Mulai Berlaku (UTC)
             </label>
             <input
+              id="admin-promos-valid-from-input"
               type="datetime-local"
               required
               data-testid="admin-promos-valid-from-input"
@@ -312,10 +340,14 @@ function AdminPromosContent() {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label
+              htmlFor="admin-promos-valid-to-input"
+              className="block text-xs font-medium text-slate-700"
+            >
               Berakhir (UTC)
             </label>
             <input
+              id="admin-promos-valid-to-input"
               type="datetime-local"
               required
               data-testid="admin-promos-valid-to-input"
@@ -373,10 +405,14 @@ function AdminPromosContent() {
         className="flex flex-wrap items-end gap-3 rounded-lg border border-slate-200 bg-white p-4"
       >
         <div className="min-w-[200px] flex-1">
-          <label className="block text-xs font-medium text-slate-700">
+          <label
+            htmlFor="admin-promos-search-input"
+            className="block text-xs font-medium text-slate-700"
+          >
             Cari Kode Promo
           </label>
           <input
+            id="admin-promos-search-input"
             type="text"
             data-testid="admin-promos-search-input"
             value={qInput}
@@ -387,10 +423,14 @@ function AdminPromosContent() {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-700">
+          <label
+            htmlFor="admin-promos-active-filter"
+            className="block text-xs font-medium text-slate-700"
+          >
             Status Aktif
           </label>
           <select
+            id="admin-promos-active-filter"
             data-testid="admin-promos-active-filter"
             value={activeFilter}
             onChange={(e) =>

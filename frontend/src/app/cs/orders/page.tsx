@@ -246,10 +246,14 @@ function CsOrdersInner() {
           className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4"
         >
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label
+              htmlFor="cs-orders-customer-select"
+              className="block text-xs font-medium text-slate-700"
+            >
               Pilih Customer Aktif (Pintasan)
             </label>
             <select
+              id="cs-orders-customer-select"
               data-testid="cs-orders-customer-select"
               value={
                 customers.some((c) => c.id === targetCustomerId)
@@ -269,10 +273,14 @@ function CsOrdersInner() {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label
+              htmlFor="cs-orders-customer-id-input"
+              className="block text-xs font-medium text-slate-700"
+            >
               Customer ID (UUID Wajib)
             </label>
             <input
+              id="cs-orders-customer-id-input"
               type="text"
               required
               data-testid="cs-orders-customer-id-input"
@@ -284,10 +292,14 @@ function CsOrdersInner() {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label
+              htmlFor="cs-orders-product-select"
+              className="block text-xs font-medium text-slate-700"
+            >
               Produk Digital
             </label>
             <select
+              id="cs-orders-product-select"
               required
               data-testid="cs-orders-product-select"
               value={selectedProductId}
@@ -303,10 +315,14 @@ function CsOrdersInner() {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label
+              htmlFor="cs-orders-qty-input"
+              className="block text-xs font-medium text-slate-700"
+            >
               Jumlah (Qty)
             </label>
             <input
+              id="cs-orders-qty-input"
               type="number"
               min={1}
               max={10000}
@@ -356,10 +372,14 @@ function CsOrdersInner() {
           className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-white p-4 sm:grid-cols-4"
         >
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label
+              htmlFor="cs-orders-status-select"
+              className="block text-xs font-medium text-slate-700"
+            >
               Filter Status
             </label>
             <select
+              id="cs-orders-status-select"
               data-testid="cs-orders-status-select"
               value={filterStatus}
               onChange={(e) =>
@@ -377,10 +397,14 @@ function CsOrdersInner() {
           </div>
 
           <div className="sm:col-span-2">
-            <label className="block text-xs font-medium text-slate-700">
+            <label
+              htmlFor="cs-orders-filter-customer-input"
+              className="block text-xs font-medium text-slate-700"
+            >
               Filter Customer ID (Opsional)
             </label>
             <input
+              id="cs-orders-filter-customer-input"
               type="text"
               data-testid="cs-orders-filter-customer-input"
               value={filterCustomerId}
@@ -555,6 +579,7 @@ function CsOrdersInner() {
               <textarea
                 rows={3}
                 required
+                aria-label="Alasan pengajuan refund dari pelanggan"
                 data-testid="cs-orders-refund-reason-input"
                 value={refundReason}
                 onChange={(e) => setRefundReason(e.target.value)}

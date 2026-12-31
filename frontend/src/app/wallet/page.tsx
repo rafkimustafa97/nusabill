@@ -163,6 +163,7 @@ function WalletContent() {
             <input
               type="number"
               required
+              aria-label="Nominal Top-Up Rupiah"
               data-testid="wallet-topup-amount-input"
               value={topupAmount}
               onChange={(e) => {
@@ -191,6 +192,7 @@ function WalletContent() {
           </h2>
           <div className="flex items-center gap-2">
             <select
+              aria-label="Filter Tipe Mutasi Wallet"
               data-testid="wallet-ledger-type-select"
               value={ledgerTypeFilter}
               onChange={(e) => {

@@ -247,6 +247,7 @@ function CatalogContent() {
                     type="number"
                     min={1}
                     max={10000}
+                    aria-label={`Jumlah ${product.sku}`}
                     data-testid={`catalog-cart-qty-${product.sku}`}
                     value={qty}
                     onChange={(e) => {
@@ -295,10 +296,14 @@ function CatalogContent() {
         className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-white p-4 sm:grid-cols-2 lg:grid-cols-6"
       >
         <div className="lg:col-span-2">
-          <label className="block text-xs font-medium text-slate-700">
+          <label
+            htmlFor="catalog-search-input"
+            className="block text-xs font-medium text-slate-700"
+          >
             Cari Nama / SKU
           </label>
           <input
+            id="catalog-search-input"
             type="text"
             data-testid="catalog-search-input"
             value={qInput}
@@ -309,10 +314,14 @@ function CatalogContent() {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-700">
+          <label
+            htmlFor="catalog-category-select"
+            className="block text-xs font-medium text-slate-700"
+          >
             Kategori
           </label>
           <select
+            id="catalog-category-select"
             data-testid="catalog-category-select"
             value={categoryInput}
             onChange={(e) => setCategoryInput(e.target.value as "" | ProductCategory)}
@@ -326,10 +335,14 @@ function CatalogContent() {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-700">
+          <label
+            htmlFor="catalog-min-price-input"
+            className="block text-xs font-medium text-slate-700"
+          >
             Harga Min (Rp)
           </label>
           <input
+            id="catalog-min-price-input"
             type="number"
             min={0}
             data-testid="catalog-min-price-input"
@@ -341,10 +354,14 @@ function CatalogContent() {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-700">
+          <label
+            htmlFor="catalog-max-price-input"
+            className="block text-xs font-medium text-slate-700"
+          >
             Harga Maks (Rp)
           </label>
           <input
+            id="catalog-max-price-input"
             type="number"
             min={0}
             data-testid="catalog-max-price-input"
@@ -356,10 +373,14 @@ function CatalogContent() {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-700">
+          <label
+            htmlFor="catalog-sort-select"
+            className="block text-xs font-medium text-slate-700"
+          >
             Urutkan
           </label>
           <select
+            id="catalog-sort-select"
             data-testid="catalog-sort-select"
             value={sortInput}
             onChange={(e) => setSortInput(e.target.value as ProductSort)}

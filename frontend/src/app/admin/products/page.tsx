@@ -181,10 +181,14 @@ function AdminProductsContent() {
           className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3"
         >
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label
+              htmlFor="admin-products-sku-input"
+              className="block text-xs font-medium text-slate-700"
+            >
               SKU (A-Z, 0-9, -, _)
             </label>
             <input
+              id="admin-products-sku-input"
               type="text"
               required
               data-testid="admin-products-sku-input"
@@ -196,10 +200,14 @@ function AdminProductsContent() {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label
+              htmlFor="admin-products-name-input"
+              className="block text-xs font-medium text-slate-700"
+            >
               Nama Produk
             </label>
             <input
+              id="admin-products-name-input"
               type="text"
               required
               data-testid="admin-products-name-input"
@@ -211,10 +219,14 @@ function AdminProductsContent() {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label
+              htmlFor="admin-products-category-select"
+              className="block text-xs font-medium text-slate-700"
+            >
               Kategori
             </label>
             <select
+              id="admin-products-category-select"
               data-testid="admin-products-category-select"
               value={category}
               onChange={(e) => setCategory(e.target.value as ProductCategory)}
@@ -227,10 +239,14 @@ function AdminProductsContent() {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label
+              htmlFor="admin-products-price-input"
+              className="block text-xs font-medium text-slate-700"
+            >
               Harga (Integer Rupiah &gt; 0)
             </label>
             <input
+              id="admin-products-price-input"
               type="number"
               required
               data-testid="admin-products-price-input"
@@ -241,10 +257,14 @@ function AdminProductsContent() {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label
+              htmlFor="admin-products-validity-input"
+              className="block text-xs font-medium text-slate-700"
+            >
               Masa Aktif (Hari)
             </label>
             <input
+              id="admin-products-validity-input"
               type="number"
               required
               data-testid="admin-products-validity-input"
@@ -255,10 +275,14 @@ function AdminProductsContent() {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label
+              htmlFor="admin-products-description-input"
+              className="block text-xs font-medium text-slate-700"
+            >
               Deskripsi (Opsional)
             </label>
             <input
+              id="admin-products-description-input"
               type="text"
               data-testid="admin-products-description-input"
               value={description}
@@ -317,10 +341,14 @@ function AdminProductsContent() {
         className="flex flex-wrap items-end gap-3 rounded-lg border border-slate-200 bg-white p-4"
       >
         <div className="min-w-[200px] flex-1">
-          <label className="block text-xs font-medium text-slate-700">
+          <label
+            htmlFor="admin-products-search-input"
+            className="block text-xs font-medium text-slate-700"
+          >
             Cari Nama / SKU
           </label>
           <input
+            id="admin-products-search-input"
             type="text"
             data-testid="admin-products-search-input"
             value={qInput}
@@ -331,10 +359,14 @@ function AdminProductsContent() {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-700">
+          <label
+            htmlFor="admin-products-category-filter"
+            className="block text-xs font-medium text-slate-700"
+          >
             Kategori
           </label>
           <select
+            id="admin-products-category-filter"
             data-testid="admin-products-category-filter"
             value={categoryInput}
             onChange={(e) =>

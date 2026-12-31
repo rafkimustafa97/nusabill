@@ -184,3 +184,42 @@ Dokumen ini adalah catatan sejarah rekayasa (*engineering track record*) proyek 
   3. Memverifikasi ulang seluruh suite `pytest` backend (`196 passed`) dan seluruh suite Playwright API `npm run test:api` (`146 passed`, `0 failed`).
 - **Aturan Baru:** Jangan pernah memasukkan keluaran mentah `pydantic.ValidationError.errors()` langsung ke `JSONResponse` atau `AppError.details`; selalu lewati melalui `sanitize_validation_errors()` (atau `exc.errors(include_context=False)`) agar objek exception Python di dalam `ctx` tidak memicu `500 TypeError`.
 - **Cara Mencegah:** Setiap endpoint yang memanggil `BaseModel.model_validate()` secara manual wajib diuji dengan input yang memicu custom `@field_validator` / `@model_validator` (`ValueError`), bukan hanya pelanggaran tipe bawaan.
+
+---
+
+## LSN-014: Balapan Rotasi Single-Use Refresh Token Konkuren pada BFF Next.js Memicu Kill-Switch Replay `IMP-03` (`401` Logout Paksa)
+- **Tanggal:** 2026-12-31
+- **Fase / Konteks:** Tahap B (`Fase B5-2`) — Eksekusi perdana `TC-E2E-006` (`tests/e2e/specs/02-customer-and-staff-regression.e2e.spec.ts`)
+- **Temuan (Kejadian):** Setelah jam virtual `/test/clock` dimajukan `+901` detik (sehingga cookie `nusabill_access_token` 15 menit kedaluwarsa sementara `nusabill_refresh_token` 7 hari masih aktif), navigasi `page.goto('/orders/' + orderId)` justru mencabut sesi pengguna dan melempar browser ke `/login?next=%2Forders%2F...` alih-alih merotasi sesi secara transparan.
+- **Akar Masalah:** Dalam mode React 19 `reactStrictMode: true` serta saat komponen halaman memuat beberapa endpoint paralel (`GET /api/session/me` + `GET /api/backend/...` atau double-effect `/api/backend/products`), browser mengirimkan 2+ request HTTP paralel ke Next.js BFF dengan membawa cookie `nusabill_access_token` yang sama (sudah kedaluwarsa) dan `nusabill_refresh_token` yang sama (`R1`) sebelum header `Set-Cookie` rotasi pertama sempat kembali ke browser. Kedua handler BFF memanggil `POST /auth/refresh` ke FastAPI menggunakan `R1`: request #1 sukses merotasi `R1 -> R2` (`200 OK`), namun beberapa milidetik kemudian request #2 tiba membawa `R1` yang kini memiliki `replaced_by_id != null`, sehingga memicu **kill-switch anti-replay `IMP-03`** (`_revoke_all_active_refresh_tokens`) yang mematikan `R2` dan mengeluarkan user!
+- **Perbaikan yang Diterapkan & Bukti Verifikasi:**
+  1. Kegagalan dibuktikan lebih dulu melalui `TC-E2E-006` dan trace log backend (`POST /auth/refresh -> 200 OK` disusul `POST /auth/refresh -> 401 Unauthorized` pada token yang sama).
+  2. Menerapkan *in-process single-flight coalescing* (`inFlight: Map<string, Promise<...>>`) ditambah *grace window cache* `3.000 ms` (`recentSuccess`) per nilai `refreshToken` pada `tryRotateRefreshToken()` di `frontend/src/lib/server-backend.ts`, sehingga request BFF paralel dari browser yang sama berbagi satu hasil rotasi `/auth/refresh` tanpa mengirim ulang token sekali-pakai yang sudah dirotasi.
+  3. Memverifikasi `TC-E2E-006` lulus (`8.9s`) dan seluruh suite Browser E2E penuh lulus (`25 passed`, `0 failed`).
+- **Aturan Baru:** Setiap arsitektur BFF yang menyimpan *single-use rotating refresh token* di dalam cookie `httpOnly` wajib mendeduplikasi (*single-flight* + *short grace memoization* 2–3 detik) panggilan `POST /auth/refresh` berdasarkan nilai `refresh_token` masuk agar request paralel browser atau double-mount `StrictMode` tidak memicu *false-positive replay revocation*.
+- **Cara Mencegah:** Selalu uji skenario kedaluwarsa access token (`+901s`) melalui navigasi halaman penuh di browser nyata (bukan hanya panggilan sekuensial satu-per-satu di API test).
+
+---
+
+## LSN-015: Audit Otomatis `@axe-core/playwright` (`TC-E2E-022`) Menangkap Pelanggaran WCAG 2.1 AA `critical` (`select-name` & `label`) pada Kontrol Form Next.js
+- **Tanggal:** 2026-12-31
+- **Fase / Konteks:** Tahap B (`Fase B5-2`) — Eksekusi perdana `TC-E2E-022` (`tests/e2e/specs/03-filters-mobile-a11y-visual.e2e.spec.ts`)
+- **Temuan (Kejadian):** Pemindaian aksesibilitas WCAG 2.1 A/AA otomatis menggunakan `@axe-core/playwright` gagal dengan temuan pelanggaran tingkat `critical` (`select-name` dan `label`) pada `/catalog`, `/wallet`, `/cs/refunds`, dan `/admin/products` (sementara `/login` dan `/orders/[id]` bersih `0` pelanggaran).
+- **Akar Masalah:** Banyak elemen `<label>` ditulis sebagai elemen saudara (`sibling`) di atas `<input>` atau `<select>` tanpa pasangan atribut `htmlFor` + `id` (berbeda dari `/login` dan `/register` yang sudah memakai `htmlFor`), serta beberapa dropdown filter ringkas (seperti `wallet-ledger-type-select`) hanya mengandalkan opsi pertama tanpa `aria-label`. Secara visual label terlihat oleh pengguna awas, tetapi pohon aksesibilitas DOM (*accessibility tree* untuk screen reader) tidak memiliki *accessible name*.
+- **Perbaikan yang Diterapkan & Bukti Verifikasi:**
+  1. Kegagalan dibuktikan lebih dulu melalui output JSON pelanggaran `TC-E2E-022` (`AGENTS.md` #9).
+  2. Menambahkan asosiasi eksplisit `htmlFor`/`id` serta `aria-label` pada kontrol form/tabel di seluruh halaman portal (`catalog`, `wallet`, `orders`, `orders/[id]`, `refunds`, `cs/customers`, `cs/orders`, `cs/refunds`, `admin/products`, `admin/promos`, `admin/users`, `admin/audit-logs`) tanpa mengubah satu pun `data-testid` maupun piksel tata letak visual.
+  3. Memverifikasi `TC-E2E-022` lulus (`0` pelanggaran `critical`/`serious` di ke-6 halaman) serta snapshot visual `TC-E2E-023` & `TC-E2E-024` tetap cocok tanpa pembaruan baseline (`25 passed`).
+- **Aturan Baru:** Setiap elemen form HTML (`<input>`, `<select>`, `<textarea>`) di Next.js wajib memiliki *accessible name* terprogram melalui `<label htmlFor="...">` + `id="..."` (atau `aria-label` eksplisit untuk kontrol filter/baris tabel tanpa label teks terlihat), tidak boleh hanya mengandalkan kedekatan visual `<label>` saudara atau `placeholder`.
+- **Cara Mencegah:** Pertahankan `TC-E2E-022` (`@axe-core/playwright` tag `wcag2a`, `wcag2aa`, `wcag21a`, `wcag21aa`) di dalam suite regresi E2E CI.
+
+---
+
+## LSN-016: Bind-Mount Docker Desktop Windows ke Container Linux `next dev` Membutuhkan Restart Container Saat Inotify Tidak Terpicu
+- **Tanggal:** 2026-12-31
+- **Fase / Konteks:** Tahap B (`Fase B5-2`) — Verifikasi pasca-edit file `frontend/src/*` pada container `nusabill-frontend`
+- **Temuan (Kejadian):** Sesaat setelah mengedit `frontend/src/lib/server-backend.ts` dan halaman `frontend/src/app/**/page.tsx` di host Windows, isi file di dalam container (`docker exec nusabill-frontend grep ...`) sudah berubah, tetapi proses `next dev` di dalam container belum mengompilasi ulang bundle karena event *inotify* lintas filesystem Windows -> WSL2 -> Docker volume `.next` tidak selalu terpicu instan.
+- **Akar Masalah:** `next dev` di Linux mengandalkan *native filesystem watcher* (`inotify`) tanpa polling secara default, sedangkan perubahan file yang ditulis langsung pada host Windows melalui bind-mount `./frontend:/app` + named volume `frontend_next:/app/.next` kadang tidak memancarkan sinyal `inotify` ke proses Node di dalam container.
+- **Perbaikan yang Diterapkan & Bukti Verifikasi:** Menjalankan `docker restart nusabill-frontend` (siap dalam `2.1s`) sehingga Next.js memuat ulang modul sumber terbaru, yang langsung dikonfirmasi oleh kelulusan `TC-E2E-006`, `TC-E2E-022`, dan suite penuh `25 passed`.
+- **Aturan Baru:** Setiap kali mengubah kode `frontend/src/*` dari host Windows sementara `nusabill-frontend` berjalan di Docker Desktop, jalankan `docker restart nusabill-frontend` dan tunggu status `Ready` sebelum mengeksekusi verifikasi Playwright E2E agar tidak menguji bundle `.next` yang basi.
+- **Cara Mencegah:** Selalu restart `nusabill-frontend` (atau tunggu kompilasi eksplisit di `docker logs nusabill-frontend`) sebelum menjalankan E2E pasca-perubahan kode frontend.

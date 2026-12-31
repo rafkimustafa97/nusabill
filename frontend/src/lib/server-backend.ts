@@ -67,8 +67,35 @@ export async function forwardBackendResponse(
   return nextRes;
 }
 
+type RefreshRotationResult =
+  | { ok: true; tokens: TokenPairPayload; status: number }
+  | { ok: false; status: number; bodyText: string; contentType: string | null };
+
+interface GlobalRefreshDedupeState {
+  inFlight: Map<string, Promise<RefreshRotationResult>>;
+  recentSuccess: Map<string, { tokens: TokenPairPayload; expiresAtMs: number }>;
+}
+
+const REFRESH_GRACE_WINDOW_MS = 3_000;
+
+function getRefreshDedupeState(): GlobalRefreshDedupeState {
+  const g = globalThis as unknown as {
+    __nusabillRefreshDedupe?: GlobalRefreshDedupeState;
+  };
+  if (!g.__nusabillRefreshDedupe) {
+    g.__nusabillRefreshDedupe = {
+      inFlight: new Map(),
+      recentSuccess: new Map(),
+    };
+  }
+  return g.__nusabillRefreshDedupe;
+}
+
 /**
- * Attempt a single refresh token rotation against FastAPI `POST /auth/refresh`.
+ * Attempt a single refresh token rotation against FastAPI `POST /auth/refresh`,
+ * coalescing concurrent Next.js BFF requests (e.g. parallel `/api/session/me` +
+ * `/api/backend/*` or React StrictMode double-effects) that arrive carrying the
+ * exact same `nusabill_refresh_token` cookie before the browser receives `Set-Cookie`.
  */
 export async function tryRotateRefreshToken(
   refreshToken: string
@@ -76,19 +103,82 @@ export async function tryRotateRefreshToken(
   | { ok: true; tokens: TokenPairPayload; response: Response }
   | { ok: false; response: Response }
 > {
-  const res = await fetch(`${getBackendBaseUrl()}/auth/refresh`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ refresh_token: refreshToken }),
-    cache: "no-store",
-  });
+  const state = getRefreshDedupeState();
+  const nowMs = Date.now();
 
-  if (!res.ok) {
-    return { ok: false, response: res };
+  for (const [key, entry] of state.recentSuccess.entries()) {
+    if (entry.expiresAtMs <= nowMs) {
+      state.recentSuccess.delete(key);
+    }
   }
 
-  const data = (await res.clone().json()) as TokenPairPayload;
-  return { ok: true, tokens: data, response: res };
+  const cached = state.recentSuccess.get(refreshToken);
+  if (cached && cached.expiresAtMs > nowMs) {
+    return {
+      ok: true,
+      tokens: cached.tokens,
+      response: new Response(JSON.stringify(cached.tokens), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    };
+  }
+
+  let pending = state.inFlight.get(refreshToken);
+  if (!pending) {
+    pending = (async (): Promise<RefreshRotationResult> => {
+      const res = await fetch(`${getBackendBaseUrl()}/auth/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: refreshToken }),
+        cache: "no-store",
+      });
+
+      if (!res.ok) {
+        return {
+          ok: false,
+          status: res.status,
+          bodyText: await res.text(),
+          contentType: res.headers.get("content-type"),
+        };
+      }
+
+      const data = (await res.json()) as TokenPairPayload;
+      state.recentSuccess.set(refreshToken, {
+        tokens: data,
+        expiresAtMs: Date.now() + REFRESH_GRACE_WINDOW_MS,
+      });
+      return { ok: true, tokens: data, status: res.status };
+    })().finally(() => {
+      state.inFlight.delete(refreshToken);
+    });
+
+    state.inFlight.set(refreshToken, pending);
+  }
+
+  const outcome = await pending;
+  if (!outcome.ok) {
+    const headers = new Headers();
+    if (outcome.contentType) {
+      headers.set("Content-Type", outcome.contentType);
+    }
+    return {
+      ok: false,
+      response: new Response(outcome.bodyText, {
+        status: outcome.status,
+        headers,
+      }),
+    };
+  }
+
+  return {
+    ok: true,
+    tokens: outcome.tokens,
+    response: new Response(JSON.stringify(outcome.tokens), {
+      status: outcome.status,
+      headers: { "Content-Type": "application/json" },
+    }),
+  };
 }
 
 /**

@@ -127,8 +127,14 @@ function CustomerOrdersContent() {
         className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-white p-4 sm:grid-cols-4"
       >
         <div>
-          <label className="block text-xs font-medium text-slate-700">Status</label>
+          <label
+            htmlFor="orders-status-select"
+            className="block text-xs font-medium text-slate-700"
+          >
+            Status
+          </label>
           <select
+            id="orders-status-select"
             data-testid="orders-status-select"
             value={statusInput}
             onChange={(e) => setStatusInput(e.target.value as "" | OrderStatus)}
@@ -144,10 +150,14 @@ function CustomerOrdersContent() {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-700">
+          <label
+            htmlFor="orders-date-from-input"
+            className="block text-xs font-medium text-slate-700"
+          >
             Dari Tanggal (UTC)
           </label>
           <input
+            id="orders-date-from-input"
             type="date"
             data-testid="orders-date-from-input"
             value={dateFromInput}
@@ -157,10 +167,14 @@ function CustomerOrdersContent() {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-700">
+          <label
+            htmlFor="orders-date-to-input"
+            className="block text-xs font-medium text-slate-700"
+          >
             Sampai Tanggal (UTC)
           </label>
           <input
+            id="orders-date-to-input"
             type="date"
             data-testid="orders-date-to-input"
             value={dateToInput}

@@ -138,10 +138,14 @@ function CsRefundsContent() {
         className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-white p-4 sm:grid-cols-4"
       >
         <div>
-          <label className="block text-xs font-medium text-slate-700">
+          <label
+            htmlFor="cs-refunds-status-select"
+            className="block text-xs font-medium text-slate-700"
+          >
             Status Refund
           </label>
           <select
+            id="cs-refunds-status-select"
             data-testid="cs-refunds-status-select"
             value={statusInput}
             onChange={(e) =>
@@ -157,10 +161,14 @@ function CsRefundsContent() {
         </div>
 
         <div className="sm:col-span-2">
-          <label className="block text-xs font-medium text-slate-700">
+          <label
+            htmlFor="cs-refunds-order-id-input"
+            className="block text-xs font-medium text-slate-700"
+          >
             Order ID (UUID Opsional)
           </label>
           <input
+            id="cs-refunds-order-id-input"
             type="text"
             data-testid="cs-refunds-order-id-input"
             value={orderIdInput}
@@ -271,6 +279,7 @@ function CsRefundsContent() {
                         <div className="min-w-[210px] space-y-1.5">
                           <input
                             type="text"
+                            aria-label={`Alasan keputusan refund ${rf.id}`}
                             data-testid={`cs-refunds-reason-input-${rf.id}`}
                             value={decisionNotes[rf.id] ?? ""}
                             onChange={(e) =>

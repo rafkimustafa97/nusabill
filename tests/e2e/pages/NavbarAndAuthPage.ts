@@ -1,7 +1,7 @@
 import { expect, Locator, Page } from '@playwright/test';
 
 /**
- * POM for `/login` and `/register` public pages (`docs/UI_TESTIDS.md` §2).
+ * POM for `/login` public page (`docs/UI_TESTIDS.md` §2).
  */
 export class LoginPage {
   readonly page: Page;
@@ -10,6 +10,7 @@ export class LoginPage {
   readonly passwordInput: Locator;
   readonly submitButton: Locator;
   readonly errorCode: Locator;
+  readonly registerLink: Locator;
 
   constructor(page: Page) {
     this.page = page;
@@ -18,6 +19,7 @@ export class LoginPage {
     this.passwordInput = page.getByTestId('login-password-input');
     this.submitButton = page.getByTestId('login-submit-button');
     this.errorCode = page.getByTestId('login-error-code');
+    this.registerLink = page.getByTestId('login-register-link');
   }
 
   async goto(): Promise<void> {
@@ -26,6 +28,39 @@ export class LoginPage {
   }
 
   async login(email: string, password: string): Promise<void> {
+    await this.emailInput.fill(email);
+    await this.passwordInput.fill(password);
+    await this.submitButton.click();
+  }
+}
+
+/**
+ * POM for `/register` public page (`docs/UI_TESTIDS.md` §2).
+ */
+export class RegisterPage {
+  readonly page: Page;
+  readonly cardPanel: Locator;
+  readonly fullNameInput: Locator;
+  readonly emailInput: Locator;
+  readonly passwordInput: Locator;
+  readonly submitButton: Locator;
+
+  constructor(page: Page) {
+    this.page = page;
+    this.cardPanel = page.getByTestId('register-card-panel');
+    this.fullNameInput = page.getByTestId('register-fullname-input');
+    this.emailInput = page.getByTestId('register-email-input');
+    this.passwordInput = page.getByTestId('register-password-input');
+    this.submitButton = page.getByTestId('register-submit-button');
+  }
+
+  async goto(): Promise<void> {
+    await this.page.goto('/register');
+    await expect(this.cardPanel).toBeVisible();
+  }
+
+  async register(fullName: string, email: string, password: string): Promise<void> {
+    await this.fullNameInput.fill(fullName);
     await this.emailInput.fill(email);
     await this.passwordInput.fill(password);
     await this.submitButton.click();
@@ -43,6 +78,10 @@ export class NavbarComponent {
   readonly menuList: Locator;
   readonly logoutButton: Locator;
   readonly changePasswordOpenButton: Locator;
+  readonly passwordModal: Locator;
+  readonly passwordCurrentInput: Locator;
+  readonly passwordNewInput: Locator;
+  readonly passwordSubmitButton: Locator;
 
   constructor(page: Page) {
     this.page = page;
@@ -52,6 +91,10 @@ export class NavbarComponent {
     this.menuList = page.getByTestId('nav-menu-list');
     this.logoutButton = page.getByTestId('nav-logout-button');
     this.changePasswordOpenButton = page.getByTestId('nav-change-password-open');
+    this.passwordModal = page.getByTestId('password-modal-dialog');
+    this.passwordCurrentInput = page.getByTestId('password-current-input');
+    this.passwordNewInput = page.getByTestId('password-new-input');
+    this.passwordSubmitButton = page.getByTestId('password-submit-button');
   }
 
   async expectAuthenticatedAs(expectedRole: 'CUSTOMER' | 'CS' | 'ADMIN'): Promise<void> {
@@ -68,6 +111,16 @@ export class NavbarComponent {
       if (tid) ids.push(tid);
     }
     return ids;
+  }
+
+  async changePassword(currentPwd: string, newPwd: string): Promise<void> {
+    await this.changePasswordOpenButton.click();
+    await expect(this.passwordModal).toBeVisible();
+    await this.passwordCurrentInput.fill(currentPwd);
+    await this.passwordNewInput.fill(newPwd);
+    await this.passwordSubmitButton.click();
+    await expect(this.passwordModal).toHaveCount(0);
+    await expect(this.page.getByTestId('toast-message-text')).toBeVisible();
   }
 
   async logout(): Promise<void> {

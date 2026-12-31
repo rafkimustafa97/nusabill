@@ -19,8 +19,13 @@ export default defineConfig({
   testDir: '.',
   globalSetup: require.resolve('./global-setup'),
   timeout: 45_000,
+  snapshotPathTemplate: '{testDir}/__screenshots__/{testFilePath}/{arg}-{platform}{ext}',
   expect: {
     timeout: 10_000,
+    toHaveScreenshot: {
+      maxDiffPixelRatio: 0.02,
+      animations: 'disabled',
+    },
   },
   forbidOnly: !!process.env.CI,
   retries: 0,

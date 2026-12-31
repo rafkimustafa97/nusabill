@@ -140,10 +140,14 @@ function AdminUsersContent() {
         className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-white p-4 sm:grid-cols-4"
       >
         <div>
-          <label className="block text-xs font-medium text-slate-700">
+          <label
+            htmlFor="admin-users-search-input"
+            className="block text-xs font-medium text-slate-700"
+          >
             Cari Email / Nama
           </label>
           <input
+            id="admin-users-search-input"
             type="text"
             data-testid="admin-users-search-input"
             value={qInput}
@@ -154,10 +158,14 @@ function AdminUsersContent() {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-700">
+          <label
+            htmlFor="admin-users-role-filter"
+            className="block text-xs font-medium text-slate-700"
+          >
             Filter Role
           </label>
           <select
+            id="admin-users-role-filter"
             data-testid="admin-users-role-filter"
             value={roleFilter}
             onChange={(e) => setRoleFilter(e.target.value as "" | UserRole)}
@@ -171,10 +179,14 @@ function AdminUsersContent() {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-700">
+          <label
+            htmlFor="admin-users-status-filter"
+            className="block text-xs font-medium text-slate-700"
+          >
             Filter Status
           </label>
           <select
+            id="admin-users-status-filter"
             data-testid="admin-users-status-filter"
             value={statusFilter}
             onChange={(e) =>
@@ -268,6 +280,7 @@ function AdminUsersContent() {
                       </td>
                       <td className="px-3 py-2.5">
                         <select
+                          aria-label={`Ubah role ${u.email}`}
                           data-testid={`admin-users-role-select-${u.id}`}
                           value={edit.role}
                           onChange={(e) =>
@@ -288,6 +301,7 @@ function AdminUsersContent() {
                       </td>
                       <td className="px-3 py-2.5">
                         <select
+                          aria-label={`Ubah status ${u.email}`}
                           data-testid={`admin-users-status-select-${u.id}`}
                           value={edit.status}
                           onChange={(e) =>

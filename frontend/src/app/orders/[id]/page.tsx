@@ -371,6 +371,7 @@ function OrderDetailContent({ orderId }: { orderId: string }) {
                 >
                   <input
                     type="text"
+                    aria-label="Kode Promo"
                     data-testid="order-promo-input"
                     value={promoCode}
                     onChange={(e) => setPromoCode(e.target.value)}
@@ -429,6 +430,7 @@ function OrderDetailContent({ orderId }: { orderId: string }) {
                   <div className="mt-2 space-y-2">
                     <input
                       type="text"
+                      aria-label="Catatan pembayaran"
                       data-testid="order-pay-note-input"
                       value={payNote}
                       onChange={(e) => {
@@ -572,6 +574,7 @@ function OrderDetailContent({ orderId }: { orderId: string }) {
                 <textarea
                   rows={2}
                   required
+                  aria-label="Alasan pengajuan refund"
                   data-testid="order-refund-reason-input"
                   value={refundReason}
                   onChange={(e) => setRefundReason(e.target.value)}

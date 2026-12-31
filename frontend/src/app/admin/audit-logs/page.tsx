@@ -139,10 +139,14 @@ function AdminAuditLogsContent() {
         className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-white p-4 sm:grid-cols-3"
       >
         <div>
-          <label className="block text-xs font-medium text-slate-700">
+          <label
+            htmlFor="admin-audit-action-input"
+            className="block text-xs font-medium text-slate-700"
+          >
             Action (Contoh: PRODUCT_CREATE)
           </label>
           <input
+            id="admin-audit-action-input"
             type="text"
             data-testid="admin-audit-action-input"
             value={actionInput}
@@ -153,10 +157,14 @@ function AdminAuditLogsContent() {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-700">
+          <label
+            htmlFor="admin-audit-entity-type-input"
+            className="block text-xs font-medium text-slate-700"
+          >
             Entity Type
           </label>
           <input
+            id="admin-audit-entity-type-input"
             type="text"
             data-testid="admin-audit-entity-type-input"
             value={entityTypeInput}
@@ -167,10 +175,14 @@ function AdminAuditLogsContent() {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-700">
+          <label
+            htmlFor="admin-audit-entity-id-input"
+            className="block text-xs font-medium text-slate-700"
+          >
             Entity ID
           </label>
           <input
+            id="admin-audit-entity-id-input"
             type="text"
             data-testid="admin-audit-entity-id-input"
             value={entityIdInput}
@@ -181,10 +193,14 @@ function AdminAuditLogsContent() {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-700">
+          <label
+            htmlFor="admin-audit-actor-id-input"
+            className="block text-xs font-medium text-slate-700"
+          >
             Actor ID (UUID)
           </label>
           <input
+            id="admin-audit-actor-id-input"
             type="text"
             data-testid="admin-audit-actor-id-input"
             value={actorIdInput}
@@ -195,10 +211,14 @@ function AdminAuditLogsContent() {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-700">
+          <label
+            htmlFor="admin-audit-date-from-input"
+            className="block text-xs font-medium text-slate-700"
+          >
             Dari Tanggal (UTC)
           </label>
           <input
+            id="admin-audit-date-from-input"
             type="date"
             data-testid="admin-audit-date-from-input"
             value={dateFromInput}
@@ -208,10 +228,14 @@ function AdminAuditLogsContent() {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-700">
+          <label
+            htmlFor="admin-audit-date-to-input"
+            className="block text-xs font-medium text-slate-700"
+          >
             Sampai Tanggal (UTC)
           </label>
           <input
+            id="admin-audit-date-to-input"
             type="date"
             data-testid="admin-audit-date-to-input"
             value={dateToInput}

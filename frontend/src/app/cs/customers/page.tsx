@@ -95,10 +95,14 @@ function CsCustomersContent() {
         className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-white p-4 sm:grid-cols-4"
       >
         <div className="sm:col-span-2">
-          <label className="block text-xs font-medium text-slate-700">
+          <label
+            htmlFor="cs-customers-search-input"
+            className="block text-xs font-medium text-slate-700"
+          >
             Cari Email / Nama Lengkap
           </label>
           <input
+            id="cs-customers-search-input"
             type="text"
             data-testid="cs-customers-search-input"
             value={qInput}
@@ -109,10 +113,14 @@ function CsCustomersContent() {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-700">
+          <label
+            htmlFor="cs-customers-status-select"
+            className="block text-xs font-medium text-slate-700"
+          >
             Status Akun
           </label>
           <select
+            id="cs-customers-status-select"
             data-testid="cs-customers-status-select"
             value={statusInput}
             onChange={(e) => setStatusInput(e.target.value as "" | UserStatus)}

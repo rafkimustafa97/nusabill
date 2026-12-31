@@ -62,6 +62,7 @@ function CustomerRefundsContent() {
         </div>
 
         <select
+          aria-label="Filter Status Refund"
           data-testid="refunds-status-select"
           value={statusFilter}
           onChange={(e) => {
