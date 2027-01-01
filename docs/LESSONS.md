@@ -223,3 +223,25 @@ Dokumen ini adalah catatan sejarah rekayasa (*engineering track record*) proyek 
 - **Perbaikan yang Diterapkan & Bukti Verifikasi:** Menjalankan `docker restart nusabill-frontend` (siap dalam `2.1s`) sehingga Next.js memuat ulang modul sumber terbaru, yang langsung dikonfirmasi oleh kelulusan `TC-E2E-006`, `TC-E2E-022`, dan suite penuh `25 passed`.
 - **Aturan Baru:** Setiap kali mengubah kode `frontend/src/*` dari host Windows sementara `nusabill-frontend` berjalan di Docker Desktop, jalankan `docker restart nusabill-frontend` dan tunggu status `Ready` sebelum mengeksekusi verifikasi Playwright E2E agar tidak menguji bundle `.next` yang basi.
 - **Cara Mencegah:** Selalu restart `nusabill-frontend` (atau tunggu kompilasi eksplisit di `docker logs nusabill-frontend`) sebelum menjalankan E2E pasca-perubahan kode frontend.
+
+---
+
+## LSN-017: Threshold `p(95) < 200ms` pada `k6/smoke.js` (`category=DATA`) Tidak Membunuh `BUG_SLOW_CATALOG` karena Ukuran Halaman Hanya 10 Baris
+- **Tanggal:** 2026-12-31
+- **Fase / Konteks:** Tahap B (`Fase B6`) — Eksekusi perdana `TC-PERF-001` / `TC-META-011`
+- **Temuan (Kejadian):** Dengan `BUG_SLOW_CATALOG=true`, `smoke.js` (`GET /products?category=DATA`) mencatat `p95=147ms` (`< 200ms` → LULUS), sehingga mutan #7 **tidak terbunuh** oleh smoke. Sebaliknya `stress-soak-benchmark.js` (campuran `page_size=20`) mencatat `p95=286ms` (mutan tanpa bug: `24ms`) sehingga threshold `200ms` gagal (`KILLED`).
+- **Akar Masalah:** Penundaan mutan adalah `pg_sleep(0.012)` per baris halaman (N+1). `category=DATA` hanya mengembalikan `10` baris (≈ `10 x 12ms + query` ≈ `140ms`), sedangkan `docs/BUG_INJECTION.md` & `docs/TEST_CASES.md` mengasumsikan ±`20` baris (`240–300ms`). Dokumen tidak memverifikasi angka itu terhadap ukuran halaman skenario `TC-PERF-001`.
+- **Perbaikan yang Diterapkan & Bukti Verifikasi:** Atas keputusan pemilik proyek (Opsi A), `k6/smoke.js` menambahkan satu request `GET /products` tanpa filter (halaman penuh `20` baris) bertag `catalog_list`, dengan threshold `p(95)<200ms` tidak diubah. Bukti: normal `p95=21.9ms` (exit `0`); `BUG_SLOW_CATALOG=true` `p95=295.2ms` (exit `99`, `KILLED`); mutan dimatikan kembali hijau (exit `0`).
+- **Aturan Baru:** Threshold latensi untuk menangkap mutan performa wajib divalidasi terhadap ukuran halaman nyata skenario (jumlah baris x penundaan per baris), bukan hanya angka teoretis dokumen.
+- **Cara Mencegah:** Setiap Mutation Gate performa harus dibuktikan `KILLED` dengan angka `before/after` hasil eksekusi nyata sebelum RTM ditandai `VERIFIED`.
+
+---
+
+## LSN-018: Threshold Terfilter `{scenario:recovery}` Lulus Hampa (`n=0`) dan Jendela Pemulihan Spike Diukur Terlalu Dini
+- **Tanggal:** 2026-12-31
+- **Fase / Konteks:** Tahap B (`Fase B6`) — Eksekusi perdana `k6/spike.js` (`TC-PERF-003`)
+- **Temuan (Kejadian):** Run pertama melaporkan `http_req_duration{scenario:recovery} n=0` namun threshold `p(95)<500` berstatus `PASS` (lulus hampa). Run kedua (jendela pemulihan dimulai 6 detik pasca-lonjakan) menunjukkan `p90=30.026ms` — backend dev (1 proses `uvicorn`, `120` VU) masih menahan request ±30 detik pasca-lonjakan.
+- **Akar Masalah:** (1) `k6` menganggap threshold pada metrik submetrik kosong sebagai lulus. (2) `TC-PERF-003` mengizinkan waktu pulih `< 30 detik`, tetapi skrip mengukur latensi pemulihan hanya 6 detik setelah lonjakan.
+- **Perbaikan yang Diterapkan & Bukti Verifikasi:** Menambahkan guard `http_reqs{scenario:recovery}: count>100` dan memulai jendela pemulihan `30` detik setelah lonjakan. Run ulang: `n=957`, `p95=232ms` (`<500ms`), seluruh threshold `PASS`.
+- **Aturan Baru:** Setiap threshold `k6` pada submetrik terfilter wajib dipasangkan dengan guard jumlah sampel (`count>N`) agar tidak lulus hampa.
+- **Cara Mencegah:** Periksa `n=` pada ringkasan setiap metrik terfilter sebelum menyatakan threshold lulus. **Catatan temuan:** backend mode dev tersaturasi ±30 detik pada `120` VU (`p99=2.6s` saat pemulihan); dicatat sebagai batasan di `docs/PERFORMANCE.md`, bukan diubah (di luar scope Tahap B).

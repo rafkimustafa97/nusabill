@@ -50,3 +50,4 @@ tests/playwright-report/
 tests/test-results/
 tests/.auth/
 tests/.contract-venv/
+tests/k6/results/*.json

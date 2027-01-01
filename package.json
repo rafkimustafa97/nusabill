@@ -14,6 +14,11 @@
     "test:api": "npm --prefix tests run test:api",
     "test:e2e": "npm --prefix tests run test:e2e",
     "test:smoke": "npm --prefix tests run test:smoke",
-    "test:contract": "docker run --rm --network nusabill_default -e API_BASE_URL=http://backend:8000 -v \"${PWD}:/work\" -w /work python:3.12-slim sh -c \"pip install --quiet --no-cache-dir --root-user-action=ignore -r tests/contract/requirements-contract.txt && python tests/contract/run_schemathesis.py\""
+    "test:contract": "docker run --rm --network nusabill_default -e API_BASE_URL=http://backend:8000 -v \"${PWD}:/work\" -w /work python:3.12-slim sh -c \"pip install --quiet --no-cache-dir --root-user-action=ignore -r tests/contract/requirements-contract.txt && python tests/contract/run_schemathesis.py\"",
+    "k6:smoke": "docker run --rm --network nusabill_default -e API_BASE_URL=http://backend:8000 -e K6_PROFILE -e MUTANT_FLAG -v ./tests/k6:/scripts grafana/k6 run /scripts/smoke.js",
+    "k6:load": "docker run --rm --network nusabill_default -e API_BASE_URL=http://backend:8000 -e K6_PROFILE -v ./tests/k6:/scripts grafana/k6 run /scripts/load-journey.js",
+    "k6:spike": "docker run --rm --network nusabill_default -e API_BASE_URL=http://backend:8000 -e K6_PROFILE -v ./tests/k6:/scripts grafana/k6 run /scripts/spike.js",
+    "k6:concurrency": "docker run --rm --network nusabill_default -e API_BASE_URL=http://backend:8000 -e MUTANT_FLAG -v ./tests/k6:/scripts grafana/k6 run /scripts/concurrency-pay.js",
+    "k6:benchmark": "docker run --rm --network nusabill_default -e API_BASE_URL=http://backend:8000 -e K6_PROFILE -e MODE -e MUTANT_FLAG -e RESULT_LABEL -e CATALOG_P95_MS -v ./tests/k6:/scripts grafana/k6 run /scripts/stress-soak-benchmark.js"
   }
 }
